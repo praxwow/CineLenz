@@ -97,7 +97,7 @@ Provider access, quotas, eligibility, and prices are controlled by each provider
 
 ## 🔒 Privacy and data handling
 
-CineLenz is designed to make requests directly from the extension to the services needed for the feature you choose; it does not intentionally send API keys to GenCraftz-owned servers.
+CineLenz is designed to make requests directly from the extension to the services needed for the feature you choose; it does not intentionally send API keys to PraxWow-owned servers.
 
 - **API keys:** User-provided API keys are stored in Chrome's `chrome.storage.local` and remain available across browser restarts. They are not intentionally synchronized across Chrome devices. If you previously used a build that stored keys in Chrome sync storage, the extension includes migration logic that moves legacy stored keys to local storage and removes the old synced copies.
 - **Preferences:** Non-secret settings, such as selected provider, OCR choice, shortcut, or appearance preferences, may be stored using Chrome extension sync storage.
@@ -107,7 +107,7 @@ CineLenz is designed to make requests directly from the extension to the service
 - **OCR.Space fallback:** The source contains an optional OCR.Space fallback path for cases where an OCR.Space key is present in stored settings. If that path is used, the crop is sent to OCR.Space. The normal visible settings interface focuses on PP-OCR and Gemini.
 - **Retention:** Local storage is not guaranteed permanent. Keys may be lost if extension data is cleared, the extension is removed, or the Chrome profile is reset or lost. Information already sent to a third party is handled under that provider's own policies.
 
-Read the [GenCraftz Privacy Policy](https://gencraftz.blogspot.com/p/privacy-policy.html) for the broader privacy statement. Review the relevant provider privacy policies and terms before sending data to third-party services.
+Read the [PraxWow Privacy Policy](https://www.praxwow.com/p/privacy-policy.html) for the broader privacy statement. Review the relevant provider privacy policies and terms before sending data to third-party services.
 
 ## ⚠️ Limitations
 
@@ -157,10 +157,10 @@ Add a `LICENSE` file to this repository before stating that the project uses a s
 
 ## 📬 Contact and links
 
-- **Project:** GenCraftz by PraxWow
+- **Project:** PraxWow
 - **Contact:** [praxwow@gmail.com](mailto:praxwow@gmail.com)
-- **Product article:** [CineLenz on GenCraftz](https://gencraftz.blogspot.com/2026/09/cinelenz-chrome-extension-for-instant.html)
-- **Privacy policy:** [GenCraftz Privacy Policy](https://gencraftz.blogspot.com/p/privacy-policy.html)
-- **Terms:** [GenCraftz Terms and Conditions](https://gencraftz.blogspot.com/p/terms.html)
+- **Product article:** [CineLenz on PraxWow](https://www.praxwow.com/2026/09/cinelenz-chrome-extension-for-instant.html)
+- **Privacy policy:** [PraxWow Privacy Policy](https://www.praxwow.com/p/privacy-policy.html)
+- **Terms:** [PraxWow Terms and Conditions](https://www.praxwow.com/p/terms.html)
 
 Made with ❤️ by PraxWow.
