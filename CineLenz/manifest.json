@@ -37,6 +37,7 @@
         "<all_urls>"
       ],
       "js": [
+        "films.js",
         "content.js",
         "suggest.js"
       ],

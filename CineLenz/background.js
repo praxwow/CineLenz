@@ -239,7 +239,7 @@ async function sendToPage(tabId, message) {
     // its settings, then try once more.
     try {
       await chrome.scripting.insertCSS({ target: { tabId }, files: ['content.css', 'suggest.css'] });
-      await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js', 'suggest.js'] });
+      await chrome.scripting.executeScript({ target: { tabId }, files: ['films.js', 'content.js', 'suggest.js'] });
       await new Promise((resolve) => setTimeout(resolve, 300));
       await chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
     } catch (injectErr) {

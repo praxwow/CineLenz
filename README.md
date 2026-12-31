@@ -9,7 +9,7 @@ CineLenz is a Chrome/Chromium browser extension that helps identify movies and T
 ## 🆕 New in 2.0
 
 - **Right-click a poster:** choose **CineLenz: Get rating from this poster**. No shortcut, no box to draw.
-- **Watchlist:** press **+ Save** on a card, then click the CineLenz icon and open **My Films** to find the film later.
+- **Watchlist:** press **+ Save** on a card, then click the CineLenz icon and open **My Films** to find the film later. Filter it by genre, and export it as an HTML file or a PDF.
 - **More scores:** Rotten Tomatoes and Metacritic appear beside the IMDb rating when OMDb has them.
 - **Where to watch:** see which services stream, rent or sell the film in your country (India by default). Needs a free TMDB key.
 - **Trailer button** and your **last 20 lookups**.
@@ -58,7 +58,12 @@ Start typing a title in CineLenz search to see matching suggestions with poster 
 
 ### 🔖 My Films
 
-Open **My Films** in the popup for your **Watchlist** and your **Recent** lookups (the last 20). Both lists are stored only in your browser. Lookups made in Incognito windows are not added to Recent.
+Open **My Films** in the popup for your **Watchlist** and your **Recent** lookups (the last 20). The Watchlist holds up to 5,000 films and series.
+
+- **Genres:** tap Horror, Comedy, Action or any other genre to see only those films. A film with several genres appears under each one.
+- **Export:** press **Export as HTML or PDF** to open a clean page of your list. Save it as one HTML file with the posters inside, or as a PDF through Chrome's print window. You can export everything, one genre, or the list grouped by genre.
+
+Both lists are stored only in your browser. Lookups made in Incognito windows are not added to Recent.
 
 ### 🗄️ Choose your movie database
 
@@ -136,7 +141,7 @@ CineLenz is designed to make requests directly from the extension to the service
 - **Gemini OCR:** When selected, the cropped image is sent to Google's Gemini API. Google handles that request under its applicable terms and data policies.
 - **Right-clicked posters:** CineLenz downloads the picture from the site that shows it, or reads it from the screen, and processes it the same way as a scanned poster.
 - **Movie lookup and autocomplete:** Search terms and relevant API keys are sent directly to the currently selected OMDb or TMDB service for lookup and suggestions. If you add the second provider's key, the film's ID is also sent there to get extra scores or where-to-watch information.
-- **Watchlist and recent lookups:** Stored in `chrome.storage.local` on your computer. They are not synchronized or sent to PraxWow.
+- **Watchlist and recent lookups:** Stored in `chrome.storage.local` on your computer. They are not synchronized or sent to PraxWow. Exported files are made on your computer.
 - **Retention:** Local storage is not guaranteed permanent. Keys may be lost if extension data is cleared, the extension is removed, or the Chrome profile is reset or lost. Information already sent to a third party is handled under that provider's own policies.
 
 Read the [PraxWow Privacy Policy](https://www.praxwow.com/p/privacy-policy.html) for the broader privacy statement. Review the relevant provider privacy policies and terms before sending data to third-party services.

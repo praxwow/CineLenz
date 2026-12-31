@@ -482,11 +482,70 @@ body {
   color: #f5c518;
 }
 
+.film-genres {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.film-genres[hidden] {
+  display: none;
+}
+
+.film-chip {
+  width: auto;
+  margin: 0;
+  padding: 5px 11px;
+  border: 1px solid #2f2f2f;
+  border-radius: 20px;
+  background: transparent;
+  color: #cfcfcf;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.film-chip span {
+  color: #8a8a8a;
+}
+
+.film-chip:hover {
+  border-color: #f5c518;
+  opacity: 1;
+}
+
+.film-chip[aria-pressed="true"] {
+  border-color: #f5c518;
+  background: #f5c518;
+  color: #000;
+  font-weight: 600;
+}
+
+.film-chip[aria-pressed="true"] span {
+  color: #4d3e08;
+}
+
+.film-chip-more {
+  border-style: dashed;
+  color: #999;
+}
+
+.film-more {
+  display: block;
+  margin: 8px auto;
+}
+
 .film-list {
-  max-height: 408px;
+  max-height: 340px;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: #444 #0f0f0f;
+}
+
+/* With every genre open, a shorter list keeps the popup within Chrome's 600px. */
+.all-genres .film-list {
+  max-height: 272px;
 }
 
 .film-empty {
@@ -592,6 +651,31 @@ body {
 
 .film-actions {
   text-align: center;
+}
+
+.export-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 10px;
+  padding: 9px 12px;
+  border: 1px solid #f5c518;
+  background: transparent;
+  color: #f5c518;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.export-btn:hover {
+  background: rgba(245, 197, 24, 0.12);
+  opacity: 1;
+}
+
+.export-btn svg {
+  width: 16px;
+  height: 16px;
 }
 
 .film-actions[hidden] {

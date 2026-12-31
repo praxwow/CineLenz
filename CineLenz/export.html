@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CineLenz Watchlist</title>
+  <link rel="icon" href="icons/icon48.png" />
+  <link rel="stylesheet" href="export.css" id="sheetStyles" />
+</head>
+<body>
+  <div class="toolbar">
+    <label for="scope">Show</label>
+    <select id="scope"></select>
+    <span class="toolbar-status" id="status" role="status"></span>
+    <button type="button" id="saveHtml">Save as HTML</button>
+    <button type="button" id="savePdf">Save as PDF</button>
+  </div>
+  <p class="toolbar-hint">Save as PDF opens Chrome’s print window. Choose <strong>Save as PDF</strong> as the destination.</p>
+  <main class="sheet" id="sheet"></main>
+  <script src="films.js"></script>
+  <script src="export.js"></script>
+</body>
+</html>

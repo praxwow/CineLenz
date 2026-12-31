@@ -1566,7 +1566,7 @@
 
   // ─── Watchlist and recent lookups ──────────────────────
   // Kept in this browser only (chrome.storage.local); the popup shows them.
-  const MAX_WATCHLIST = 500;
+  const { MAX_WATCHLIST, splitGenres } = globalThis.CineLenzFilms;
   const MAX_RECENT = 20;
 
   function filmKey(movie) {
@@ -1579,6 +1579,7 @@
       title: movie.Title,
       year: movie.Year && movie.Year !== 'N/A' ? movie.Year : '',
       type: movie.Type === 'series' ? 'Series' : 'Movie',
+      genres: splitGenres(movie.Genre),
       poster: posterUrlOf(movie),
       rating: movie.imdbRating && movie.imdbRating !== 'N/A' ? movie.imdbRating : '',
       source: movie.ratingSourceLabel,
@@ -1588,11 +1589,13 @@
   }
 
   // One change at a time, so two quick clicks can't overwrite each other.
+  // `change` returns the new list, or null to leave it as it is.
   let listQueue = Promise.resolve();
   function updateList(name, change) {
     listQueue = listQueue.then(async () => {
       const stored = await chrome.storage.local.get(name);
-      await chrome.storage.local.set({ [name]: change(Array.isArray(stored[name]) ? stored[name] : []) });
+      const list = change(Array.isArray(stored[name]) ? stored[name] : []);
+      if (list) await chrome.storage.local.set({ [name]: list });
     }).catch(() => {});
     return listQueue;
   }
@@ -1601,14 +1604,36 @@
     try { if (chrome.extension.inIncognitoContext) return; } catch { return; }
     const entry = filmEntry(movie);
     updateList('recent', (list) => [entry, ...list.filter((film) => film.key !== entry.key)].slice(0, MAX_RECENT));
+    // A saved film gets its newest rating and genres, and keeps its place.
+    updateList('watchlist', (list) => (list.some((film) => film.key === entry.key)
+      ? list.map((film) => (film.key === entry.key ? { ...entry, at: film.at } : film))
+      : null));
   }
 
-  function toggleSaved(movie) {
+  // Resolves to 'saved', 'removed' or 'full'.
+  async function toggleSaved(movie) {
     const entry = filmEntry(movie);
-    updateList('watchlist', (list) => (list.some((film) => film.key === entry.key)
-      ? list.filter((film) => film.key !== entry.key)
-      : [entry, ...list].slice(0, MAX_WATCHLIST)));
+    let result = '';
+    await updateList('watchlist', (list) => {
+      if (list.some((film) => film.key === entry.key)) {
+        result = 'removed';
+        return list.filter((film) => film.key !== entry.key);
+      }
+      if (list.length >= MAX_WATCHLIST) {
+        result = 'full';
+        return null;
+      }
+      result = 'saved';
+      return [entry, ...list];
+    });
+    return result;
   }
+
+  const SAVE_MESSAGES = {
+    saved: 'Saved. Click the CineLenz icon in Chrome, then My Films.',
+    removed: 'Removed from your Watchlist.',
+    full: 'Your Watchlist is full (' + MAX_WATCHLIST.toLocaleString() + '). Remove a film first.'
+  };
 
   async function loadSaveButtons() {
     try { refreshSaveButtons((await chrome.storage.local.get('watchlist')).watchlist || []); } catch { /* updated or removed */ }
@@ -1834,16 +1859,13 @@
     }, { signal });
     showScores(card, movie.scores || []);
 
-    card.querySelector('.imdb-lens-save').addEventListener('click', (e) => {
+    card.querySelector('.imdb-lens-save').addEventListener('click', async (e) => {
       if (!extensionAlive()) {
         e.currentTarget.textContent = 'Refresh page first';
         return;
       }
-      const wasSaved = e.currentTarget.classList.contains('is-saved');
-      toggleSaved(movie);
-      card.querySelector('.imdb-lens-save-hint').textContent = wasSaved
-        ? 'Removed from your Watchlist.'
-        : 'Saved. Click the CineLenz icon in Chrome, then My Films.';
+      const result = await toggleSaved(movie);
+      if (!signal.aborted) card.querySelector('.imdb-lens-save-hint').textContent = SAVE_MESSAGES[result] || '';
     }, { signal });
     loadSaveButtons();
 

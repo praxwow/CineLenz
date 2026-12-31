@@ -122,9 +122,10 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // ─── My Films: Watchlist and recent lookups ────────────
+  const { MAX_WATCHLIST, splitGenres, genresOf, genreCounts, filmLink, posterLink } = CineLenzFilms;
   const filmsView = document.getElementById('filmsView');
   const filmList = document.getElementById('filmList');
-  const filmActions = document.getElementById('filmActions');
+  const filmGenres = document.getElementById('filmGenres');
   const filmsSummary = document.getElementById('filmsSummary');
   const filmTabs = [...document.querySelectorAll('.film-tab')];
   const BOOKMARK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>';
@@ -132,16 +133,13 @@ document.addEventListener('DOMContentLoaded', () => {
     watchlist: 'Nothing saved yet. Look up a film and press “+ Save” on its card.',
     recent: 'No lookups yet. The last 20 films you look up will appear here.'
   };
-  const FILM_LINK_HOSTS = ['www.imdb.com', 'www.themoviedb.org'];
+  const PAGE_SIZE = 100;     // rows drawn at a time, so a long list opens quickly
+  const GENRES_SHOWN = 6;    // the rest wait behind "More"
   let films = { watchlist: [], recent: [] };
   let shownList = 'watchlist';
-
-  function safeLink(value, hosts) {
-    try {
-      const url = new URL(value);
-      return url.protocol === 'https:' && hosts.includes(url.hostname) ? url.href : '';
-    } catch { return ''; }
-  }
+  let shownGenre = '';       // '' = all
+  let allGenresShown = false;
+  let rowsShown = PAGE_SIZE;
 
   function filmRow(film) {
     const saved = films.watchlist.some((item) => item.key === film.key);
@@ -150,7 +148,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const thumb = document.createElement('div');
     thumb.className = 'film-thumb';
-    const poster = safeLink(film.poster, ['m.media-amazon.com', 'image.tmdb.org']);
+    const poster = posterLink(film);
     if (poster) {
       const img = document.createElement('img');
       img.alt = '';
@@ -163,7 +161,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const info = document.createElement('a');
     info.className = 'film-info';
-    const link = safeLink(film.url, FILM_LINK_HOSTS);
+    const link = filmLink(film);
     if (link) Object.assign(info, { href: link, target: '_blank', rel: 'noopener noreferrer' });
     const name = document.createElement('div');
     name.className = 'film-name';
@@ -179,7 +177,9 @@ document.addEventListener('DOMContentLoaded', () => {
     btn.type = 'button';
     btn.className = 'film-btn' + (saved ? ' is-saved' : '');
     btn.innerHTML = BOOKMARK_ICON;
-    btn.title = saved ? 'Remove from Watchlist' : 'Add to Watchlist';
+    const full = !saved && films.watchlist.length >= MAX_WATCHLIST;
+    btn.disabled = full;
+    btn.title = saved ? 'Remove from Watchlist' : full ? 'Your Watchlist is full' : 'Add to Watchlist';
     btn.setAttribute('aria-label', btn.title + ': ' + film.title);
     btn.addEventListener('click', () => {
       const watchlist = saved
@@ -192,19 +192,78 @@ document.addEventListener('DOMContentLoaded', () => {
     return row;
   }
 
+  function genreChip(label, count, pressed, onClick) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'film-chip';
+    chip.setAttribute('aria-pressed', String(pressed));
+    chip.append(label);
+    if (count) {
+      const number = document.createElement('span');
+      number.textContent = count;
+      chip.append(' ', number);
+    }
+    chip.addEventListener('click', onClick);
+    return chip;
+  }
+
+  function renderGenres() {
+    const counts = genreCounts(films.watchlist);
+    if (shownGenre && !counts.some(([name]) => name === shownGenre)) shownGenre = ''; // its last film was removed
+    filmGenres.hidden = shownList !== 'watchlist' || films.watchlist.length < 2 || !counts.length;
+    if (filmGenres.hidden) return;
+    const choose = (name) => () => {
+      shownGenre = name;
+      rowsShown = PAGE_SIZE;
+      filmList.scrollTop = 0;
+      renderFilms();
+      shrinkPopupToContent();
+    };
+    // A chosen genre always stays visible, even when it is one of the rarer ones.
+    const visible = allGenresShown ? counts : counts.filter(([name], index) => index < GENRES_SHOWN || name === shownGenre);
+    const chips = [
+      genreChip('All', films.watchlist.length, !shownGenre, choose('')),
+      ...visible.map(([name, count]) => genreChip(name, count, name === shownGenre, choose(name)))
+    ];
+    if (counts.length > GENRES_SHOWN) {
+      const toggle = genreChip(allGenresShown ? 'Less' : 'More', 0, false, () => {
+        allGenresShown = !allGenresShown;
+        renderFilms();
+        shrinkPopupToContent();
+      });
+      toggle.removeAttribute('aria-pressed');
+      toggle.setAttribute('aria-expanded', String(allGenresShown));
+      toggle.classList.add('film-chip-more');
+      chips.push(toggle);
+    }
+    filmGenres.replaceChildren(...chips);
+    filmsView.classList.toggle('all-genres', allGenresShown);
+  }
+
   function renderFilms() {
     const count = films.watchlist.length;
     filmsSummary.textContent = count
-      ? count + (count === 1 ? ' film' : ' films') + ' in your Watchlist.'
+      ? count.toLocaleString() + (count === 1 ? ' film' : ' films') + ' in your Watchlist.'
       : 'Your Watchlist and recent lookups.';
     filmTabs.forEach((tab) => {
       tab.setAttribute('aria-selected', String(tab.dataset.list === shownList));
-      if (tab.dataset.list === 'watchlist') tab.textContent = count ? 'Watchlist (' + count + ')' : 'Watchlist';
+      if (tab.dataset.list === 'watchlist') tab.textContent = count ? 'Watchlist (' + count.toLocaleString() + ')' : 'Watchlist';
     });
-    const list = films[shownList];
+    renderGenres();
+    const list = shownList === 'watchlist' && shownGenre
+      ? films.watchlist.filter((film) => genresOf(film).includes(shownGenre))
+      : films[shownList];
     if (list.length) {
       const scrollTop = filmList.scrollTop;
-      filmList.replaceChildren(...list.map(filmRow));
+      filmList.replaceChildren(...list.slice(0, rowsShown).map(filmRow));
+      if (list.length > rowsShown) {
+        const more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'text-btn film-more';
+        more.textContent = 'Show more (' + (list.length - rowsShown).toLocaleString() + ' left)';
+        more.addEventListener('click', () => { rowsShown += PAGE_SIZE; renderFilms(); });
+        filmList.append(more);
+      }
       filmList.scrollTop = scrollTop;
     } else {
       const empty = document.createElement('p');
@@ -212,7 +271,8 @@ document.addEventListener('DOMContentLoaded', () => {
       empty.textContent = EMPTY_TEXT[shownList];
       filmList.replaceChildren(empty);
     }
-    filmActions.hidden = shownList !== 'recent' || !list.length;
+    document.getElementById('recentActions').hidden = shownList !== 'recent' || !list.length;
+    document.getElementById('watchlistActions').hidden = shownList !== 'watchlist' || !count;
   }
 
   function loadFilms() {
@@ -226,10 +286,17 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  document.getElementById('openFilms').addEventListener('click', () => openScreen(filmsView, 'My Films'));
+  document.getElementById('openFilms').addEventListener('click', () => {
+    openScreen(filmsView, 'My Films');
+    fillMissingGenres();
+  });
   document.getElementById('clearRecent').addEventListener('click', () => chrome.storage.local.set({ recent: [] }));
+  document.getElementById('exportFilms').addEventListener('click', () => {
+    chrome.tabs.create({ url: chrome.runtime.getURL('export.html') + (shownGenre ? '?genre=' + encodeURIComponent(shownGenre) : '') });
+  });
   filmTabs.forEach((tab) => tab.addEventListener('click', () => {
     shownList = tab.dataset.list;
+    rowsShown = PAGE_SIZE;
     filmList.scrollTop = 0;
     renderFilms();
     shrinkPopupToContent();
@@ -238,6 +305,55 @@ document.addEventListener('DOMContentLoaded', () => {
     if ('watchlist' in changes || 'recent' in changes) loadFilms();
   });
   loadFilms();
+
+  // Films saved before genres were kept have none. Ask for a few each time
+  // My Films is opened, so it never eats much of the daily limit.
+  const GENRE_LOOKUPS = 10;
+  let fillingGenres = false;
+
+  async function fillMissingGenres() {
+    const missing = films.watchlist.filter((film) => !Array.isArray(film.genres)).slice(0, GENRE_LOOKUPS);
+    if (fillingGenres || !missing.length) return;
+    fillingGenres = true;
+    const keys = await chrome.storage.local.get(['omdbApiKey', 'tmdbApiKey']);
+    const found = new Map();
+    try {
+      for (const film of missing) {
+        const genres = await fetchGenres(film.key, keys);
+        if (genres) found.set(film.key, genres);
+      }
+    } catch { /* no connection or no requests left: the next opening tries again */ }
+    if (found.size) {
+      const { watchlist } = await chrome.storage.local.get('watchlist');
+      await chrome.storage.local.set({
+        watchlist: (watchlist || []).map((film) => (found.has(film.key) ? { ...film, genres: found.get(film.key) } : film))
+      });
+    }
+    fillingGenres = false;
+  }
+
+  // Resolves to null when the film can't be asked for with the keys at hand.
+  async function fetchGenres(key, { omdbApiKey, tmdbApiKey }) {
+    const tmdb = async (path, extra = '') => {
+      const { status, data } = await askDatabase('https://api.themoviedb.org/3' + path + '?api_key=' + encodeURIComponent(tmdbApiKey) + extra);
+      if (status !== 200) throw new Error('TMDB ' + status);
+      return data;
+    };
+    const names = (data) => splitGenres((data.genres || []).map((genre) => genre.name).join(','));
+    const own = /^tmdb-(movie|tv)-(\d+)$/.exec(key);
+    if (own) return tmdbApiKey ? names(await tmdb('/' + own[1] + '/' + own[2])) : null;
+    if (!/^tt\d+$/.test(key)) return null;
+    if (omdbApiKey) {
+      const { data } = await askDatabase('https://www.omdbapi.com/?i=' + key + '&apikey=' + encodeURIComponent(omdbApiKey));
+      if (data.Response !== 'True') throw new Error(data.Error || 'OMDb');
+      return splitGenres(data.Genre);
+    }
+    if (!tmdbApiKey) return null;
+    const match = await tmdb('/find/' + key, '&external_source=imdb_id');
+    const film = (match.movie_results || [])[0];
+    const show = (match.tv_results || [])[0];
+    return film || show ? names(await tmdb((film ? '/movie/' : '/tv/') + (film || show).id)) : null;
+  }
 
   // Keys default to type="password" (dots, not plain text) so a glance at
   // someone's screen or a screen-share doesn't leak them. Each field gets
