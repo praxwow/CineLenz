@@ -9,7 +9,7 @@ CineLenz is a Chrome/Chromium browser extension that helps identify movies and T
 ## 🆕 New in 2.0
 
 - **Right-click a poster:** choose **CineLenz: Get rating from this poster**. No shortcut, no box to draw.
-- **Watchlist:** press **+ Save** on a card and find the film later under **My Films** in the popup.
+- **Watchlist:** press **+ Save** on a card, then click the CineLenz icon and open **My Films** to find the film later.
 - **More scores:** Rotten Tomatoes and Metacritic appear beside the IMDb rating when OMDb has them.
 - **Where to watch:** see which services stream, rent or sell the film in your country (India by default). Needs a free TMDB key.
 - **Trailer button** and your **last 20 lookups**.

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CineLenz",
-  "version": "2.0.0",
+  "version": "2.0",
   "description": "Scan a movie poster or select a title to see ratings, save films and find where to watch them.",
   "icons": {
     "16": "icons/icon16.png",

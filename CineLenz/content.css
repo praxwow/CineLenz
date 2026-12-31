@@ -399,6 +399,18 @@
   margin: 0 16px 10px;
 }
 
+.imdb-lens-save-hint {
+  margin: 0 16px 10px;
+  font-size: 11px;
+  line-height: 1.45;
+  text-align: center;
+  color: #d9a406;
+}
+
+.imdb-lens-save-hint:empty {
+  display: none;
+}
+
 /* Doubled class: a site's own link and button styles must not win. */
 .imdb-lens-card.imdb-lens-card .imdb-lens-action {
   width: auto;

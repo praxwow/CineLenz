@@ -1820,6 +1820,7 @@
         <a class="imdb-lens-action imdb-lens-trailer" href="` + escapeHtml(trailerSearch) + `" target="_blank" rel="noopener noreferrer">▶ Trailer</a>
         <button type="button" class="imdb-lens-action imdb-lens-save" data-key="` + escapeHtml(filmKey(movie)) + `">+ Save</button>
       </div>
+      <div class="imdb-lens-save-hint" role="status"></div>
       <div class="imdb-lens-footer">
         <span>` + escapeHtml((movie.Type || 'movie').toUpperCase()) + `</span>
         <span>` + (known(movie.imdbVotes) ? escapeHtml(movie.imdbVotes) + ' votes' : '') + `</span>
@@ -1834,8 +1835,15 @@
     showScores(card, movie.scores || []);
 
     card.querySelector('.imdb-lens-save').addEventListener('click', (e) => {
-      if (extensionAlive()) toggleSaved(movie);
-      else e.currentTarget.textContent = 'Refresh page first';
+      if (!extensionAlive()) {
+        e.currentTarget.textContent = 'Refresh page first';
+        return;
+      }
+      const wasSaved = e.currentTarget.classList.contains('is-saved');
+      toggleSaved(movie);
+      card.querySelector('.imdb-lens-save-hint').textContent = wasSaved
+        ? 'Removed from your Watchlist.'
+        : 'Saved. Click the CineLenz icon in Chrome, then My Films.';
     }, { signal });
     loadSaveButtons();
 
