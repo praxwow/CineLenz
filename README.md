@@ -9,7 +9,7 @@ CineLenz is a Chrome/Chromium browser extension that helps identify movies and T
 ## 🆕 New in 2.0
 
 - **Right-click a poster:** choose **CineLenz: Get rating from this poster**. No shortcut, no box to draw.
-- **Watchlist:** press **+ Save** on a card, then click the CineLenz icon and open **My Films** to find the film later. Filter it by genre, and export it as an HTML file or a PDF.
+- **Watchlist:** press **+ Save** on a card, then click the CineLenz icon and open **My Films** to find the film later. Filter it by genre, tick several films to remove or export them together, and export it as an HTML file or a PDF.
 - **More scores:** Rotten Tomatoes and Metacritic appear beside the IMDb rating when OMDb has them.
 - **Where to watch:** see which services stream, rent or sell the film in your country (India by default). Needs a free TMDB key.
 - **Trailer button** and your **last 20 lookups**.
@@ -58,7 +58,7 @@ Start typing a title in CineLenz search to see matching suggestions with poster 
 
 ### 🔖 My Films
 
-Open **My Films** in the popup for your **Watchlist** and your **Recent** lookups (the last 20). The Watchlist holds up to 5,000 films and series.
+Open **My Films** in the popup for your **Watchlist** and your **Recent** lookups (the last 20). The Watchlist holds up to 5,000 films and series. Press **Select** to tick several at once; **Undo** brings back what you just removed.
 
 - **Genres:** tap Horror, Comedy, Action or any other genre to see only those films. A film with several genres appears under each one.
 - **Export:** press **Export as HTML or PDF** to open a clean page of your list. Save it as one HTML file with the posters inside, or as a PDF through Chrome's print window. You can export everything, one genre, or the list grouped by genre.

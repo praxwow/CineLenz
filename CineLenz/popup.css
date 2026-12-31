@@ -461,10 +461,49 @@ body {
   display: block;
 }
 
+.film-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  margin-bottom: 10px;
+}
+
+.film-top[hidden] {
+  display: none;
+}
+
 .film-tabs {
   display: flex;
+  flex: 1;
   gap: 6px;
-  margin-bottom: 10px;
+}
+
+.film-select {
+  flex: 0 0 auto;
+  width: auto;
+  margin: 0;
+  padding: 8px 10px;
+  background: transparent;
+  color: #f5c518;
+  font-weight: 500;
+}
+
+.film-select[hidden] {
+  display: none;
+}
+
+.film-select:hover {
+  background: rgba(245, 197, 24, 0.1);
+  opacity: 1;
+}
+
+.pick-count {
+  flex: 1;
+  padding-left: 2px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #f0f0f0;
 }
 
 .film-tab {
@@ -536,16 +575,50 @@ body {
   margin: 8px auto;
 }
 
+/* The list takes whatever room is left, so the popup stays within Chrome's 600px. */
+#filmsView {
+  display: flex;
+  flex-direction: column;
+  max-height: 504px;
+}
+
+#filmsView[hidden] {
+  display: none;
+}
+
 .film-list {
+  flex: 0 1 auto;
+  min-height: 130px;
   max-height: 340px;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: #444 #0f0f0f;
 }
 
-/* With every genre open, a shorter list keeps the popup within Chrome's 600px. */
-.all-genres .film-list {
-  max-height: 272px;
+.film-notice {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 34px;
+  margin-top: 8px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: #1f1f1f;
+  font-size: 12.5px;
+  color: #ddd;
+}
+
+.film-notice[hidden] {
+  display: none;
+}
+
+.film-notice .text-btn {
+  margin: 0;
+  padding: 4px 0;
+  color: #f5c518;
+  font-weight: 600;
 }
 
 .film-empty {
@@ -566,6 +639,30 @@ body {
 
 .film-row:last-child {
   border-bottom: none;
+}
+
+/* While selecting, the whole row is the tick box's label. */
+label.film-row {
+  margin-bottom: 0;
+  cursor: pointer;
+}
+
+label.film-row:hover {
+  background: #161616;
+}
+
+label.film-row:has(:checked) {
+  background: rgba(245, 197, 24, 0.08);
+}
+
+.film-tick {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  margin: 0 1px 0 4px;
+  accent-color: #f5c518;
+  color-scheme: dark;
+  cursor: pointer;
 }
 
 .film-thumb {
@@ -671,6 +768,25 @@ body {
 .export-btn:hover {
   background: rgba(245, 197, 24, 0.12);
   opacity: 1;
+}
+
+.export-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.pick-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.remove-btn {
+  border-color: #f87171;
+  color: #f87171;
+}
+
+.remove-btn:hover {
+  background: rgba(248, 113, 113, 0.12);
 }
 
 .export-btn svg {

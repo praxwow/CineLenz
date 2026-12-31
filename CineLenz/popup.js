@@ -140,10 +140,19 @@ document.addEventListener('DOMContentLoaded', () => {
   let shownGenre = '';       // '' = all
   let allGenresShown = false;
   let rowsShown = PAGE_SIZE;
+  let selecting = false;     // Watchlist only
+  const picked = new Set();  // keys of the ticked films; they stay ticked when the genre changes
+  let removed = [];          // [place, film] of the last removal, for Undo
+
+  function shownFilms() {
+    return shownList === 'watchlist' && shownGenre
+      ? films.watchlist.filter((film) => genresOf(film).includes(shownGenre))
+      : films[shownList];
+  }
 
   function filmRow(film) {
     const saved = films.watchlist.some((item) => item.key === film.key);
-    const row = document.createElement('div');
+    const row = document.createElement(selecting ? 'label' : 'div');
     row.className = 'film-row';
 
     const thumb = document.createElement('div');
@@ -159,9 +168,9 @@ document.addEventListener('DOMContentLoaded', () => {
       thumb.appendChild(img);
     }
 
-    const info = document.createElement('a');
+    const info = document.createElement(selecting ? 'div' : 'a');
     info.className = 'film-info';
-    const link = filmLink(film);
+    const link = selecting ? '' : filmLink(film);
     if (link) Object.assign(info, { href: link, target: '_blank', rel: 'noopener noreferrer' });
     const name = document.createElement('div');
     name.className = 'film-name';
@@ -173,6 +182,20 @@ document.addEventListener('DOMContentLoaded', () => {
     meta.append(score, ' ' + [film.source, film.year, film.type].filter(Boolean).join(' · '));
     info.append(name, meta);
 
+    if (selecting) {
+      const tick = document.createElement('input');
+      tick.type = 'checkbox';
+      tick.className = 'film-tick';
+      tick.checked = picked.has(film.key);
+      tick.addEventListener('change', () => {
+        if (tick.checked) picked.add(film.key);
+        else picked.delete(film.key);
+        renderPicked();
+      });
+      row.append(tick, thumb, info);
+      return row;
+    }
+
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'film-btn' + (saved ? ' is-saved' : '');
@@ -182,10 +205,9 @@ document.addEventListener('DOMContentLoaded', () => {
     btn.title = saved ? 'Remove from Watchlist' : full ? 'Your Watchlist is full' : 'Add to Watchlist';
     btn.setAttribute('aria-label', btn.title + ': ' + film.title);
     btn.addEventListener('click', () => {
-      const watchlist = saved
-        ? films.watchlist.filter((item) => item.key !== film.key)
-        : [{ ...film, at: Date.now() }, ...films.watchlist];
-      chrome.storage.local.set({ watchlist }); // onChanged below redraws the list
+      // onChanged below redraws the list
+      if (saved) removeFilms(new Set([film.key]));
+      else chrome.storage.local.set({ watchlist: [{ ...film, at: Date.now() }, ...films.watchlist] });
     });
 
     row.append(thumb, info, btn);
@@ -237,7 +259,6 @@ document.addEventListener('DOMContentLoaded', () => {
       chips.push(toggle);
     }
     filmGenres.replaceChildren(...chips);
-    filmsView.classList.toggle('all-genres', allGenresShown);
   }
 
   function renderFilms() {
@@ -250,9 +271,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (tab.dataset.list === 'watchlist') tab.textContent = count ? 'Watchlist (' + count.toLocaleString() + ')' : 'Watchlist';
     });
     renderGenres();
-    const list = shownList === 'watchlist' && shownGenre
-      ? films.watchlist.filter((film) => genresOf(film).includes(shownGenre))
-      : films[shownList];
+    const list = shownFilms();
     if (list.length) {
       const scrollTop = filmList.scrollTop;
       filmList.replaceChildren(...list.slice(0, rowsShown).map(filmRow));
@@ -272,8 +291,76 @@ document.addEventListener('DOMContentLoaded', () => {
       filmList.replaceChildren(empty);
     }
     document.getElementById('recentActions').hidden = shownList !== 'recent' || !list.length;
-    document.getElementById('watchlistActions').hidden = shownList !== 'watchlist' || !count;
+    document.getElementById('watchlistActions').hidden = shownList !== 'watchlist' || !count || selecting;
+    document.getElementById('filmTop').hidden = selecting;
+    selectButton.hidden = shownList !== 'watchlist' || !count;
+    document.getElementById('pickBar').hidden = document.getElementById('pickActions').hidden = !selecting;
+    document.getElementById('filmNotice').hidden = !removed.length;
+    document.getElementById('noticeText').textContent = filmCount(removed.length) + ' removed.';
+    if (selecting) renderPicked();
   }
+
+  // ─── Selecting several saved films ─────────────────────
+  const selectButton = document.getElementById('selectFilms');
+  const pickAll = document.getElementById('pickAll');
+  const pickExport = document.getElementById('pickExport');
+  const pickRemove = document.getElementById('pickRemove');
+
+  function filmCount(count) {
+    return count.toLocaleString() + (count === 1 ? ' film' : ' films');
+  }
+
+  function allShownPicked() {
+    return shownFilms().every((film) => picked.has(film.key));
+  }
+
+  function renderPicked() {
+    const count = picked.size;
+    document.getElementById('pickCount').textContent = count ? count.toLocaleString() + ' selected' : 'Tick the films';
+    pickAll.textContent = allShownPicked() ? 'Unselect all' : 'Select all';
+    pickExport.disabled = pickRemove.disabled = !count;
+    pickExport.textContent = count ? 'Export ' + filmCount(count) : 'Export';
+    pickRemove.textContent = count ? 'Remove ' + filmCount(count) : 'Remove';
+  }
+
+  function setSelecting(on) {
+    selecting = on;
+    picked.clear();
+    removed = [];
+    renderFilms();
+    shrinkPopupToContent();
+  }
+
+  async function removeFilms(keys) {
+    const { watchlist = [] } = await chrome.storage.local.get('watchlist');
+    removed = shownList === 'watchlist' ? [...watchlist.entries()].filter(([, film]) => keys.has(film.key)) : [];
+    selecting = false;
+    picked.clear();
+    await chrome.storage.local.set({ watchlist: watchlist.filter((film) => !keys.has(film.key)) });
+  }
+
+  async function undoRemove() {
+    const { watchlist = [] } = await chrome.storage.local.get('watchlist');
+    const saved = new Set(watchlist.map((film) => film.key));
+    removed.forEach(([place, film]) => { if (!saved.has(film.key)) watchlist.splice(place, 0, film); });
+    removed = [];
+    await chrome.storage.local.set({ watchlist: watchlist.slice(0, MAX_WATCHLIST) });
+  }
+
+  selectButton.addEventListener('click', () => { setSelecting(true); pickAll.focus(); });
+  document.getElementById('pickCancel').addEventListener('click', () => { setSelecting(false); selectButton.focus(); });
+  pickAll.addEventListener('click', () => {
+    const unpick = allShownPicked();
+    shownFilms().forEach((film) => { if (unpick) picked.delete(film.key); else picked.add(film.key); });
+    renderFilms();
+  });
+  pickRemove.addEventListener('click', () => removeFilms(new Set(picked)));
+  pickExport.addEventListener('click', async () => {
+    // The export page reads the choice from here; it is forgotten when Chrome closes.
+    await chrome.storage.session.set({ exportPicked: [...picked] });
+    chrome.tabs.create({ url: chrome.runtime.getURL('export.html') + '?picked=1' });
+  });
+  document.getElementById('undoRemove').addEventListener('click', undoRemove);
 
   function loadFilms() {
     chrome.storage.local.get(['watchlist', 'recent'], (res) => {
@@ -281,12 +368,16 @@ document.addEventListener('DOMContentLoaded', () => {
         watchlist: Array.isArray(res.watchlist) ? res.watchlist : [],
         recent: Array.isArray(res.recent) ? res.recent : []
       };
+      const saved = new Set(films.watchlist.map((film) => film.key));
+      picked.forEach((key) => { if (!saved.has(key)) picked.delete(key); }); // removed in another tab
+      if (!saved.size) selecting = false;
       renderFilms();
       if (!filmsView.hasAttribute('hidden')) shrinkPopupToContent();
     });
   }
 
   document.getElementById('openFilms').addEventListener('click', () => {
+    setSelecting(false);
     openScreen(filmsView, 'My Films');
     fillMissingGenres();
   });
@@ -296,6 +387,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   filmTabs.forEach((tab) => tab.addEventListener('click', () => {
     shownList = tab.dataset.list;
+    removed = [];
     rowsShown = PAGE_SIZE;
     filmList.scrollTop = 0;
     renderFilms();

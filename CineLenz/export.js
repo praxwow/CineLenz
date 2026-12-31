@@ -9,9 +9,15 @@
   const htmlButton = document.getElementById('saveHtml');
   const pdfButton = document.getElementById('savePdf');
   const BY_GENRE = '*genre';
+  const PICKED = '*picked';
 
   const stored = await chrome.storage.local.get('watchlist');
   const films = Array.isArray(stored.watchlist) ? stored.watchlist : [];
+  // Films ticked in My Films before Export was pressed.
+  const asked = new URLSearchParams(location.search);
+  const { exportPicked = [] } = asked.has('picked') ? await chrome.storage.session.get('exportPicked') : {};
+  const pickedKeys = new Set(exportPicked);
+  const pickedFilms = films.filter((film) => pickedKeys.has(film.key));
   const counts = genreCounts(films);
 
   function make(tag, className, ...children) {
@@ -63,14 +69,20 @@
     return make('h2', '', name + ' ', make('span', '', String(number)));
   }
 
+  function chosenGenre() {
+    return [BY_GENRE, PICKED].includes(scope.value) ? '' : scope.value;
+  }
+
   function shownFilms() {
-    return scope.value && scope.value !== BY_GENRE ? films.filter((film) => genresOf(film).includes(scope.value)) : films;
+    if (scope.value === PICKED) return pickedFilms;
+    const genre = chosenGenre();
+    return genre ? films.filter((film) => genresOf(film).includes(genre)) : films;
   }
 
   function draw() {
     const list = shownFilms();
     const today = new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
-    const genre = scope.value && scope.value !== BY_GENRE ? scope.value : '';
+    const genre = chosenGenre();
     const parts = [
       make('h1', '', genre ? 'My Watchlist: ' + genre : 'My Watchlist'),
       make('p', 'sheet-meta', countText(list.length) + ' · ' + today
@@ -86,7 +98,7 @@
     const site = make('a', '', 'www.praxwow.com');
     site.href = 'https://www.praxwow.com/2026/09/cinelenz-chrome-extension-for-instant.html';
     const foot = make('p', 'sheet-foot', 'Made with CineLenz by PraxWow, ', site, '. Ratings are from the day each title was last looked up.');
-    if (films.some((film) => /tmdb/i.test(film.source || '') || /tmdb\.org/.test(film.poster || ''))) {
+    if (list.some((film) => /tmdb/i.test(film.source || '') || /tmdb\.org/.test(film.poster || ''))) {
       foot.append(' This product uses the TMDB API but is not endorsed or certified by TMDB.');
     }
     parts.push(foot);
@@ -99,8 +111,8 @@
   function fileName() {
     const now = new Date();
     const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
-    const genre = scope.value && scope.value !== BY_GENRE ? '-' + scope.value.replace(/[^\p{L}\d]+/gu, '-') : '';
-    return 'CineLenz-Watchlist' + genre + '-' + date;
+    const part = scope.value === PICKED ? 'Selected' : chosenGenre().replace(/[^\p{L}\d]+/gu, '-');
+    return ['CineLenz-Watchlist', part, date].filter(Boolean).join('-');
   }
 
   // ─── Saving ────────────────────────────────────────────
@@ -182,12 +194,13 @@
   }
 
   // ─── Start ─────────────────────────────────────────────
+  if (pickedFilms.length) scope.append(new Option('Selected titles (' + pickedFilms.length.toLocaleString() + ')', PICKED));
   scope.append(new Option('All titles (' + films.length.toLocaleString() + ')', ''));
   if (counts.length) {
     scope.append(new Option('Grouped by genre', BY_GENRE));
     counts.forEach(([name, number]) => scope.append(new Option(name + ' (' + number.toLocaleString() + ')', name)));
   }
-  const wanted = new URLSearchParams(location.search).get('genre');
+  const wanted = asked.get('genre');
   if (counts.some(([name]) => name === wanted)) scope.value = wanted;
   scope.addEventListener('change', draw);
   htmlButton.addEventListener('click', () => whileBusy(saveHtml));

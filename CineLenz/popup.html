@@ -160,17 +160,33 @@
 
     <!-- ── My Films screen (slides in over the main screen) ── -->
     <div class="screen sub-screen" id="filmsView" hidden>
-      <div class="film-tabs" role="tablist">
-        <button type="button" class="film-tab" role="tab" id="tabWatchlist" data-list="watchlist" aria-selected="true">Watchlist</button>
-        <button type="button" class="film-tab" role="tab" id="tabRecent" data-list="recent" aria-selected="false">Recent</button>
+      <div class="film-top" id="filmTop">
+        <div class="film-tabs" role="tablist">
+          <button type="button" class="film-tab" role="tab" id="tabWatchlist" data-list="watchlist" aria-selected="true">Watchlist</button>
+          <button type="button" class="film-tab" role="tab" id="tabRecent" data-list="recent" aria-selected="false">Recent</button>
+        </div>
+        <button type="button" class="film-select" id="selectFilms" title="Select several films" hidden>Select</button>
+      </div>
+      <div class="film-top" id="pickBar" hidden>
+        <span class="pick-count" id="pickCount" role="status"></span>
+        <button type="button" class="film-select" id="pickAll">Select all</button>
+        <button type="button" class="film-select" id="pickCancel">Cancel</button>
       </div>
       <div class="film-genres" id="filmGenres" role="group" aria-label="Genre" hidden></div>
       <div class="film-list" id="filmList" role="tabpanel"></div>
+      <div class="film-notice" id="filmNotice" role="status" hidden>
+        <span id="noticeText"></span>
+        <button type="button" class="text-btn" id="undoRemove">Undo</button>
+      </div>
       <div class="film-actions" id="watchlistActions" hidden>
         <button type="button" class="export-btn" id="exportFilms">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
           <span>Export as HTML or PDF</span>
         </button>
+      </div>
+      <div class="film-actions pick-actions" id="pickActions" hidden>
+        <button type="button" class="export-btn" id="pickExport">Export</button>
+        <button type="button" class="export-btn remove-btn" id="pickRemove">Remove</button>
       </div>
       <div class="film-actions" id="recentActions" hidden>
         <button type="button" class="text-btn" id="clearRecent">Clear recent lookups</button>
