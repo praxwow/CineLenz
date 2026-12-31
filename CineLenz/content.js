@@ -1,12 +1,17 @@
 (() => {
   'use strict';
+  if (!document.body) return; // a picture or XML file opened on its own
 
-  const EXT_VERSION = '1.0.0';
-  if (window.__imdbLensVersion && window.__imdbLensVersion !== EXT_VERSION) {
-    window.location.reload();
-    return;
+  // Only one copy of this script may be active in a tab. After an update, tabs
+  // that were already open still run the old copy; when a fresh one is injected
+  // it announces itself and the old one shuts down.
+  const TAKEOVER_EVENT = 'cinelenz:takeover';
+  document.dispatchEvent(new Event(TAKEOVER_EVENT));
+
+  const lifetime = new AbortController();
+  function on(target, type, handler, options = {}) {
+    target.addEventListener(type, handler, { signal: lifetime.signal, ...options });
   }
-  window.__imdbLensVersion = EXT_VERSION;
 
   let isSelecting = false;
   let isScanMode = false;
@@ -16,15 +21,15 @@
   let scanBadge = null;
   let apiKey = '';
   let tmdbApiKey = '';
-  let dataSource = 'omdb'; // 'omdb' | 'tmdb' — only one provider is active at a time
-  let ocrSpaceApiKey = '';
+  let dataSource = 'omdb'; // 'omdb' | 'tmdb': the one used for finding titles
+  let watchCountry = 'IN'; // where-to-watch country, or 'off'
   let darkMode = true;
   let stickyMode = false;
   let textSelectEnabled = true;
   let comboArmed = true;      // ready to fire the next toggle once combo is fully released
   let ocrEngine = 'local'; // 'local' (on-device PP-OCR) | 'gemini'
   let geminiApiKey = '';
-  let geminiModel = 'gemini-2.5-flash-lite';
+  let geminiModel = '';    // empty: background.js uses its default
 
   // ─── Activation combo ──────────────────────────────────
   // Mac keyboards route Ctrl+Alt combos through OS-level input-source
@@ -56,7 +61,11 @@
   const OVERLAY_CLASS = 'imdb-lens-overlay';
   const SELECT_BTN_CLASS = 'imdb-lens-select-btn';
 
+  // ─── Settings ──────────────────────────────────────────
   const SECRET_SETTING_KEYS = ['omdbApiKey', 'tmdbApiKey', 'ocrSpaceApiKey', 'geminiApiKey'];
+  const SETTING_KEYS = ['omdbApiKey', 'tmdbApiKey', 'dataSource', 'watchCountry', 'darkMode', 'stickyMode',
+    'textSelectEnabled', 'ocrEngine', 'geminiApiKey', 'geminiModel', 'activationCombo'];
+
   function readCineLenzSettings(keys, callback) {
     chrome.storage.local.get(SECRET_SETTING_KEYS, (localSettings) => {
       chrome.storage.sync.get(keys, (syncSettings) => {
@@ -78,26 +87,37 @@
   }
 
   function loadSettings() {
-    readCineLenzSettings(
-      ['omdbApiKey', 'tmdbApiKey', 'dataSource', 'ocrSpaceApiKey', 'darkMode', 'stickyMode', 'textSelectEnabled', 'ocrEngine', 'geminiApiKey', 'geminiModel', 'activationCombo'],
-      (res) => {
-        apiKey = res.omdbApiKey || '';
-        tmdbApiKey = res.tmdbApiKey || '';
-        dataSource = res.dataSource === 'tmdb' ? 'tmdb' : 'omdb';
-        ocrSpaceApiKey = res.ocrSpaceApiKey || '';
-        darkMode = res.darkMode !== false;
-        stickyMode = !!res.stickyMode;
-        textSelectEnabled = res.textSelectEnabled !== false;
-        ocrEngine = res.ocrEngine === 'gemini' ? 'gemini' : 'local';
-        geminiApiKey = res.geminiApiKey || '';
-        geminiModel = res.geminiModel || 'gemini-2.5-flash-lite';
-        activationCombo = res.activationCombo && res.activationCombo.key
-          ? res.activationCombo
-          : defaultCombo();
-      }
-    );
+    readCineLenzSettings(SETTING_KEYS, (res) => {
+      apiKey = res.omdbApiKey || '';
+      tmdbApiKey = res.tmdbApiKey || '';
+      dataSource = res.dataSource === 'tmdb' ? 'tmdb' : 'omdb';
+      watchCountry = res.watchCountry || 'IN';
+      darkMode = res.darkMode !== false;
+      stickyMode = !!res.stickyMode;
+      textSelectEnabled = res.textSelectEnabled !== false;
+      ocrEngine = res.ocrEngine === 'gemini' ? 'gemini' : 'local';
+      geminiApiKey = res.geminiApiKey || '';
+      geminiModel = res.geminiModel || '';
+      activationCombo = res.activationCombo && res.activationCombo.key ? res.activationCombo : defaultCombo();
+      if (!textSelectEnabled) removeSelectBtn();
+    });
   }
-  loadSettings();
+
+  // Every open tab hears about a change straight from storage, so the popup
+  // doesn't need to message each one.
+  function onStorageChanged(changes) {
+    if ('stickyMode' in changes || 'activationCombo' in changes) {
+      // Switching mid-use could leave the crosshair or a key "stuck"; reset cleanly.
+      comboKeyHeld = false;
+      comboArmed = true;
+      exitScanMode();
+    }
+    if (SETTING_KEYS.some((key) => key in changes)) {
+      responseCache.clear(); // e.g. a "wrong key" answer must not outlive the old key
+      loadSettings();
+    }
+    if ('watchlist' in changes) refreshSaveButtons(changes.watchlist.newValue || []);
+  }
 
   function activeApiKey() {
     return dataSource === 'tmdb' ? tmdbApiKey : apiKey;
@@ -107,28 +127,33 @@
     return dataSource === 'tmdb' ? 'TMDB' : 'IMDb';
   }
 
-  chrome.runtime.onMessage.addListener((msg) => {
-    if (msg.action === 'settingsUpdated') loadSettings();
-    if (msg.action === 'darkModeChanged') darkMode = msg.value;
-    if (msg.action === 'stickyModeChanged') {
-      stickyMode = msg.value;
-      // Switching modes mid-use could leave the crosshair stuck on; reset cleanly.
-      comboArmed = true;
-      exitScanMode();
-    }
-    if (msg.action === 'textSelectModeChanged') {
-      textSelectEnabled = msg.value;
-      if (!textSelectEnabled) removeSelectBtn();
-    }
-    if (msg.action === 'activationComboChanged') {
-      activationCombo = msg.value && msg.value.key ? msg.value : defaultCombo();
-      // A combo change mid-use could leave a stale key/scan-mode state
-      // (e.g. the old combo's key still marked "held"); reset cleanly.
-      comboKeyHeld = false;
-      comboArmed = true;
-      exitScanMode();
-    }
-  });
+  function missingKeyMessage() {
+    return 'Add your ' + (dataSource === 'tmdb' ? 'TMDB' : 'OMDb') + ' API key first. Click the CineLenz icon, then the gear.';
+  }
+
+  // False once the extension has been updated or removed while this tab was open.
+  function extensionAlive() {
+    try { return !!(chrome.runtime && chrome.runtime.id); } catch { return false; }
+  }
+
+  const REFRESH_MESSAGE = 'CineLenz was updated. Refresh this page to use it again.';
+
+  function onMessage(msg) {
+    if (!msg) return;
+    if (msg.action === 'contextMenuLookup') lookupSelectedText(msg.text);
+    if (msg.action === 'posterLookup') lookupPosterImage(String(msg.srcUrl || ''));
+  }
+
+  function shutDown() {
+    lifetime.abort();
+    document.querySelectorAll('.' + CARD_CLASS).forEach(closeCard);
+    [overlay, scanOverlay, scanBadge, selectBtn].forEach((el) => { if (el) el.remove(); });
+    try {
+      chrome.runtime.onMessage.removeListener(onMessage);
+      chrome.storage.onChanged.removeListener(onStorageChanged);
+    } catch { /* this copy has already lost its connection */ }
+  }
+  on(document, TAKEOVER_EVENT, shutDown);
 
   // For suggest.js. Content scripts of one extension share an isolated world,
   // so this is not reachable from page scripts. Opens the exact title picked
@@ -142,14 +167,19 @@
     }
   };
 
-  // Right-click lookup (sent by background.js). Deliberately ignores
-  // textSelectEnabled: that toggle only controls the floating Rate button.
-  chrome.runtime.onMessage.addListener((msg) => {
-    if (!msg || msg.action !== 'contextMenuLookup') return;
-    const text = String(msg.text || '').trim().replace(/\s+/g, ' ');
+  // ─── Right-click lookup (sent by background.js) ────────
+  // Deliberately ignores textSelectEnabled: that toggle only controls the
+  // floating Rate button.
+  let lastContext = null; // where the latest right-click landed
+  on(document, 'contextmenu', (e) => {
+    lastContext = { target: e.target, x: e.clientX, y: e.clientY };
+  }, { capture: true });
+
+  function lookupSelectedText(rawText) {
+    const text = String(rawText || '').trim().replace(/\s+/g, ' ');
     // Anchor the card to the selection when it's visible in this frame;
     // otherwise (selection inside a text box or an iframe) use a neutral spot.
-    let x = Math.max(12, Math.round((window.innerWidth - 340) / 2));
+    let x = Math.round((window.innerWidth - 340) / 2);
     let y = 80;
     const sel = window.getSelection();
     if (sel && sel.rangeCount) {
@@ -166,28 +196,48 @@
       return;
     }
     processTextSelection(text, x, y);
-  });
+  }
 
   // ─── Key Tracking ──────────────────────────────────────
   // Ctrl/Alt/Shift/Meta state is read directly from the browser's own
   // e.ctrlKey / e.altKey / etc. flags on every event, rather than tracked
-  // manually — manual tracking (e.g. a Set of "held" keys) can desync if
-  // a keyup is ever missed (lost focus, OS-level key handling, etc.),
-  // which is what made sticky mode's arm/disarm unreliable. Only the
+  // manually: manual tracking can desync if a keyup is ever missed. Only the
   // combo's non-modifier key needs explicit hold-tracking below.
   let comboKeyHeld = false;
+  let heldCode = ''; // physical key that is down, so its release is always recognised
 
-  document.addEventListener('keydown', (e) => {
-    if (e.key.toLowerCase() === activationCombo.key) comboKeyHeld = true;
+  // The letter or digit on the key. Falls back to the key's position when the
+  // keyboard types something else there (a Hindi layout, Option on a Mac, or
+  // Shift+1 giving "!"). Browser autofill sends key events with no key at all.
+  function eventKey(e) {
+    const key = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+    if (/^[a-z0-9]$/.test(key)) return key;
+    const physical = /^(?:Key([A-Z])|(?:Digit|Numpad)([0-9]))$/.exec(e.code || '');
+    return physical ? (physical[1] || physical[2]).toLowerCase() : key;
+  }
+
+  function isComboKey(e) {
+    // The second test keeps shortcuts saved by version 1.0 (e.g. "!") working.
+    return eventKey(e) === activationCombo.key
+      || (typeof e.key === 'string' && e.key.toLowerCase() === activationCombo.key);
+  }
+
+  on(document, 'keydown', (e) => {
+    if (isComboKey(e)) {
+      comboKeyHeld = true;
+      heldCode = e.code || '';
+    }
     checkScanMode(e);
-  }, true);
+  }, { capture: true });
 
-  document.addEventListener('keyup', (e) => {
-    if (e.key.toLowerCase() === activationCombo.key) comboKeyHeld = false;
+  on(document, 'keyup', (e) => {
+    // While Cmd is down, a Mac never reports the letter's release, so letting
+    // go of Cmd counts as well.
+    if (isComboKey(e) || (heldCode && e.code === heldCode) || e.key === 'Meta') comboKeyHeld = false;
     checkScanMode(e);
-  }, true);
+  }, { capture: true });
 
-  window.addEventListener('blur', () => {
+  on(window, 'blur', () => {
     comboKeyHeld = false;
     comboArmed = true;
     exitScanMode();
@@ -204,7 +254,7 @@
 
     // Sticky mode: the combo is a TOGGLE, not a hold. Fire once when all 3
     // keys become pressed together, then wait for a full release before the
-    // next press can toggle again — otherwise OS key-repeat while holding
+    // next press can toggle again; otherwise OS key-repeat while holding
     // would flip it back and forth continuously.
     if (active && comboArmed) {
       comboArmed = false;
@@ -227,6 +277,10 @@
   }
 
   function enterScanMode() {
+    if (!extensionAlive()) {
+      if (!document.querySelector('.' + CARD_CLASS)) showErrorCard((window.innerWidth - 340) / 2, 80, REFRESH_MESSAGE);
+      return;
+    }
     isScanMode = true;
     getScanOverlay().style.display = 'block';
     const badge = getScanBadge();
@@ -245,6 +299,13 @@
     if (overlay) overlay.style.display = 'none';
   }
 
+  // Some sites swap out the whole <body> while you browse, which throws our
+  // elements away; put them back when that has happened.
+  function attached(element) {
+    if (!element.isConnected) document.body.appendChild(element);
+    return element;
+  }
+
   function getScanOverlay() {
     if (!scanOverlay) {
       scanOverlay = document.createElement('div');
@@ -253,9 +314,9 @@
         position: fixed; top: 0; left: 0; right: 0; bottom: 0;
         z-index: 2147483645; cursor: crosshair !important; display: none;
       `;
-      document.body.appendChild(scanOverlay);
+      on(scanOverlay, 'mousedown', beginSelection, { capture: true });
     }
-    return scanOverlay;
+    return attached(scanOverlay);
   }
 
   function getScanBadge() {
@@ -264,93 +325,74 @@
       scanBadge.className = 'imdb-lens-scan-badge';
       scanBadge.innerHTML = `
         <span style="font-size:16px;">➕</span>
-        <span class="imdb-lens-scan-badge-text">CineLenz Active — Drag to select poster</span>
+        <span class="imdb-lens-scan-badge-text"></span>
       `;
-      scanBadge.style.cssText = `
-        position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
-        z-index: 2147483646; background: #f5c518; color: #000;
-        padding: 8px 18px; border-radius: 24px;
-        font-family: 'Segoe UI', system-ui, sans-serif;
-        font-size: 13px; font-weight: 600; display: none;
-        align-items: center; gap: 8px;
-        box-shadow: 0 4px 20px rgba(245,197,24,0.4);
-        pointer-events: none; white-space: nowrap;
-      `;
-      document.body.appendChild(scanBadge);
+      scanBadge.style.display = 'none';
     }
-    return scanBadge;
+    return attached(scanBadge);
   }
 
   function getOverlay() {
     if (!overlay) {
       overlay = document.createElement('div');
       overlay.className = OVERLAY_CLASS;
-      document.body.appendChild(overlay);
     }
-    return overlay;
+    return attached(overlay);
   }
 
-  // ─── Mouse Events on Scan Overlay ──────────────────────
-  function initScanOverlayEvents() {
-    const so = getScanOverlay();
+  // ─── Drawing the selection box ─────────────────────────
+  function drawSelection(e) {
+    const box = {
+      x: Math.min(e.clientX, startX),
+      y: Math.min(e.clientY, startY),
+      w: Math.abs(e.clientX - startX),
+      h: Math.abs(e.clientY - startY)
+    };
+    const ov = getOverlay();
+    ov.style.left = box.x + 'px';
+    ov.style.top = box.y + 'px';
+    ov.style.width = box.w + 'px';
+    ov.style.height = box.h + 'px';
+    return box;
+  }
 
-    so.addEventListener('mousedown', (e) => {
-      if (!isScanMode) return;
-      if (e.target.closest('input, textarea, a, button, .imdb-lens-card')) return;
+  function beginSelection(e) {
+    if (!isScanMode || e.button !== 0) return;
+    removeExistingCards(); // an old card must not get in the way of the new box
+    isSelecting = true;
+    startX = e.clientX;
+    startY = e.clientY;
+    drawSelection(e);
+    getOverlay().style.display = 'block';
+    e.preventDefault();
+    e.stopPropagation();
+  }
 
-      isSelecting = true;
-      startX = e.clientX;
-      startY = e.clientY;
-
-      const ov = getOverlay();
-      ov.style.left = startX + 'px';
-      ov.style.top = startY + 'px';
-      ov.style.width = '0px';
-      ov.style.height = '0px';
-      ov.style.display = 'block';
-
-      e.preventDefault();
-      e.stopPropagation();
-    }, true);
-
-    so.addEventListener('mousemove', (e) => {
-      if (!isSelecting) return;
-      const ov = getOverlay();
-      const x = Math.min(e.clientX, startX);
-      const y = Math.min(e.clientY, startY);
-      const w = Math.abs(e.clientX - startX);
-      const h = Math.abs(e.clientY - startY);
-
-      ov.style.left = x + 'px';
-      ov.style.top = y + 'px';
-      ov.style.width = w + 'px';
-      ov.style.height = h + 'px';
-    }, true);
-
-    so.addEventListener('mouseup', async (e) => {
-      if (!isSelecting) return;
+  // Followed on the window, so the drag ends properly wherever the mouse is released.
+  on(window, 'mousemove', (e) => {
+    if (!isSelecting) return;
+    if (!(e.buttons & 1)) { // the button was released outside the browser
       isSelecting = false;
+      getOverlay().style.display = 'none';
+      return;
+    }
+    drawSelection(e);
+  }, { capture: true });
 
-      const ov = getOverlay();
-      ov.style.display = 'none';
-
-      const x = Math.min(e.clientX, startX);
-      const y = Math.min(e.clientY, startY);
-      const w = Math.abs(e.clientX - startX);
-      const h = Math.abs(e.clientY - startY);
-
-      if (w < 30 || h < 30) return;
-
-      if (!activeApiKey()) {
-        showErrorCard(x + w, y, 'No ' + providerLabel() + ' API key. Click the extension icon to add one.');
-        return;
-      }
-
-      await processSelection(x, y, w, h);
-    }, true);
-  }
-
-  initScanOverlayEvents();
+  on(window, 'mouseup', (e) => {
+    if (!isSelecting || e.button !== 0) return;
+    isSelecting = false;
+    const { x, y, w, h } = drawSelection(e);
+    getOverlay().style.display = 'none';
+    e.preventDefault();
+    e.stopPropagation();
+    if (w < 30 || h < 30) return;
+    if (!activeApiKey()) {
+      showErrorCard(x + w, y, missingKeyMessage());
+      return;
+    }
+    processSelection(x, y, w, h);
+  }, { capture: true });
 
   // ─── Select Text → Rating Popup ────────────────────────
   // Lets someone highlight a title mentioned anywhere on the page (a
@@ -366,14 +408,13 @@
       selectBtn.className = SELECT_BTN_CLASS;
       selectBtn.innerHTML = '🎬 <span>Rate</span>';
       selectBtn.style.display = 'none';
-      document.body.appendChild(selectBtn);
-      selectBtn.addEventListener('mousedown', (e) => {
+      on(selectBtn, 'mousedown', (e) => {
         // Prevent this click from collapsing the text selection before we
         // read it inside the click handler below.
         e.preventDefault();
         e.stopPropagation();
       });
-      selectBtn.addEventListener('click', (e) => {
+      on(selectBtn, 'click', (e) => {
         e.preventDefault();
         e.stopPropagation();
         const text = lastSelectionText;
@@ -382,7 +423,7 @@
         if (text) processTextSelection(text, rect.left, rect.bottom + 8);
       });
     }
-    return selectBtn;
+    return attached(selectBtn);
   }
 
   function removeSelectBtn() {
@@ -432,214 +473,260 @@
     }, 10);
   }
 
-  document.addEventListener('mouseup', handleTextSelection);
-  document.addEventListener('selectionchange', () => {
+  on(document, 'mouseup', handleTextSelection);
+  on(document, 'selectionchange', () => {
     if (!selectBtn || selectBtn.style.display === 'none') return;
     const sel = window.getSelection();
     if (!sel || !sel.toString().trim()) removeSelectBtn();
   });
-  document.addEventListener('mousedown', (e) => {
-    if (selectBtn && selectBtn.style.display !== 'none' && !e.target.closest('.' + SELECT_BTN_CLASS)) {
-      removeSelectBtn();
-    }
+  on(document, 'mousedown', (e) => {
+    if (selectBtn && selectBtn.style.display !== 'none' && !e.composedPath().includes(selectBtn)) removeSelectBtn();
   });
 
-  async function processTextSelection(text, x, y) {
+  // A whole title in quotes ("Dune", “Dune”) is still just the title.
+  function stripWrappingQuotes(text) {
+    const inner = text.replace(/^["'“”‘’«»„`]+/, '').replace(/["'“”‘’«»„`]+$/, '').trim();
+    return inner.length >= 2 && !/["“”«»]/.test(inner) ? inner : text;
+  }
+
+  async function processTextSelection(rawText, x, y) {
     if (!activeApiKey()) {
-      showErrorCard(x, y, 'No ' + providerLabel() + ' API key. Click the extension icon to add one.');
+      showErrorCard(x, y, missingKeyMessage());
       return;
     }
+    const text = stripWrappingQuotes(rawText);
     const card = createCard(x, y);
     showLoading(card, 'Looking up "' + text + '" on ' + providerLabel() + '...');
     // A highlighted title can itself be letter-spaced styling (e.g. a
     // comment written as "A L I E N"), same as poster logos are.
-    const collapsed = collapseLetterSpacing(text);
-    const query = collapsed !== text ? collapsed : text;
+    const query = collapseLetterSpacing(text);
     try {
       let movie = await searchMovieByQuery(query);
       if (!movie && query !== text) movie = await searchMovieByQuery(text);
-      if (movie) {
-        renderMovieCard(card, movie, query);
-      } else {
-        showManualInput(card, x, y, query, 'No ' + providerLabel() + ' match for "' + query + '". Try a different title:');
-      }
+      if (isCancelled(card)) return;
+      if (movie) renderMovieCard(card, movie, query);
+      else showManualInput(card, query, 'No ' + providerLabel() + ' match for "' + query + '". Try a different title:');
     } catch (err) {
-      showManualInput(card, x, y, text, 'Error: ' + (err.message || 'Unknown') + '. Try manually:');
+      if (!isCancelled(card)) showLookupError(card, err, query);
     }
   }
 
-  // ─── Main Processing Pipeline ──────────────────────────
-  async function processSelection(x, y, w, h) {
-    const card = createCard(x + w + 12, y);
-    let currentGuess = '';
-    const cancelOpts = { getText: () => currentGuess };
-    showLoading(card, 'Taking screenshot...', cancelOpts);
+  // ─── Scanning a poster ─────────────────────────────────
+  function nextPaint() {
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, 150); // background tabs never paint
+      requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(); }));
+    });
+  }
 
+  // Hides everything CineLenz has drawn first. Otherwise its own yellow label
+  // or card can end up in the picture and be read as part of the title.
+  async function captureCleanScreenshot() {
+    const ours = [overlay, scanBadge, selectBtn, ...document.querySelectorAll('.' + CARD_CLASS)].filter(Boolean);
+    ours.forEach((el) => el.style.setProperty('visibility', 'hidden', 'important'));
+    await nextPaint();
     try {
-      // Step 1: Screenshot
-      const screenshot = await sendMessage({ action: 'captureTab' });
-      if (isCancelled(card)) return;
-      if (!screenshot || screenshot.error) {
-        showManualInput(card, x + w + 12, y, '', 'Screenshot failed: ' + (screenshot?.error || 'unknown') + '. Try manually:');
-        return;
-      }
+      return await sendMessage({ action: 'captureTab' });
+    } finally {
+      ours.forEach((el) => el.style.removeProperty('visibility'));
+    }
+  }
 
-      showLoading(card, 'Cropping selection...', cancelOpts);
+  async function processSelection(x, y, w, h) {
+    const screenshot = await captureCleanScreenshot();
+    const card = createCard(x + w + 12, y);
+    if (screenshot.error) {
+      showManualInput(card, '', screenshot.refresh ? REFRESH_MESSAGE : 'The screenshot failed (' + screenshot.error + '). Type the title instead:');
+      return;
+    }
+    try {
+      showLoading(card, 'Reading the poster...');
+      const image = await cropScreenshot(screenshot.dataUrl, x, y, w, h);
+      if (!isCancelled(card)) await identifyPoster(card, image, '');
+    } catch (err) {
+      if (!isCancelled(card)) showLookupError(card, err, '');
+    }
+  }
 
-      // Step 2: Crop
-      const croppedImage = await cropScreenshot(screenshot.dataUrl, x, y, w, h);
-      if (isCancelled(card)) return;
-
-      // Gemini path: a vision model reads the poster directly, so it
-      // handles stylized/curvy/3D movie-logo typography that trips up
-      // classic character-shape OCR. Tried first when
-      // configured; falls through to the offline OCR pipeline below
-      // if it errors out or can't find a match (e.g. rate limit hit).
-      if (ocrEngine === 'gemini' && geminiApiKey) {
-        showLoading(card, 'Reading poster with Gemini...', cancelOpts);
-
-        // A tight title crop can be genuinely tiny in raw pixels (e.g. a
-        // 140x30 selection) — fine for local OCR, but it starves a vision
-        // model's tokenizer of detail on decorative/3D letterforms. Scale
-        // small crops up before sending; never shrinks an already-large one.
-        const geminiImage = await upscaleForGemini(croppedImage);
+  // Right-click on a picture: the page's own description of it is tried first
+  // (instant, and usually the exact title), then the picture itself is read.
+  async function lookupPosterImage(srcUrl) {
+    removeSelectBtn();
+    const context = lastContext;
+    const image = findImage(srcUrl, context);
+    const x = context ? context.x + 12 : (window.innerWidth - 340) / 2;
+    const y = context ? context.y : 80;
+    if (!activeApiKey()) {
+      showErrorCard(x, y, missingKeyMessage());
+      return;
+    }
+    const card = createCard(x, y);
+    const hint = titleFromDescription(image);
+    try {
+      if (hint) {
+        showLoading(card, 'Looking up "' + hint + '"...', { getText: () => hint });
+        const movie = await searchMovieByQuery(hint);
         if (isCancelled(card)) return;
-
-        const geminiResult = await sendMessage({
-          action: 'geminiOcr',
-          imageDataUrl: geminiImage,
-          apiKey: geminiApiKey,
-          model: geminiModel
-        });
-        if (isCancelled(card)) return;
-
-        if (!geminiResult.error && (geminiResult.guesses?.length || geminiResult.text)) {
-          const rawGuesses = geminiResult.guesses?.length ? geminiResult.guesses : [geminiResult.text];
-          currentGuess = cleanText(rawGuesses[0] || '');
-
-          // Try each ranked guess in turn — the top guess on a hard 3D
-          // font is often close-but-not-exact, so build one candidate
-          // list from all of them and let the fuzzy matcher pick a hit
-          // instead of giving up after guess #1 alone.
-          let geminiCandidates = [];
-          rawGuesses.forEach((g) => {
-            geminiCandidates = mergeCandidates(geminiCandidates, extractTitleCandidates(cleanText(g)));
-          });
-
-          if (geminiCandidates.length) {
-            showLoading(card, 'Matching possible titles against ' + providerLabel() + '...', cancelOpts);
-            const geminiMatch = await searchMovieCandidates(geminiCandidates);
-            if (isCancelled(card)) return;
-            if (geminiMatch) {
-              renderMovieCard(card, geminiMatch.movie, geminiMatch.query);
-              return;
-            }
-          }
-        } else if (geminiResult.error) {
-          console.warn('[CineLenz] Gemini OCR failed, falling back to offline OCR:', geminiResult.error);
-        }
-        showLoading(card, 'Gemini had no confident match, falling back to offline OCR...', cancelOpts);
-      }
-
-      showLoading(card, 'Preparing the poster for offline OCR...', cancelOpts);
-      const images = await createOcrImages(croppedImage);
-      if (isCancelled(card)) return;
-
-      showLoading(card, 'Loading the OCR engine...', cancelOpts);
-      const ready = await sendMessage({ action: 'ensureOcrReady' });
-      if (isCancelled(card)) return;
-      if (ready && ready.error) throw new Error(ready.error);
-
-      // Step 3: Offline OCR, split into a fast tier and a thorough
-      // fallback tier. Most posters have one clean, well-lit title line
-      // and get matched from the fast tier alone — so the extension can
-      // skip the rest of the (slower) full sweep entirely for the common
-      // case, instead of always running every pass before ever checking
-      // whether it already has an answer.
-      const { fast, thorough } = buildOcrAttempts(images);
-      const totalPasses = fast.length + thorough.length;
-      const acc = createCandidateAccumulator();
-      const setStatus = (message) => {
-        if (isCancelled(card)) return;
-        currentGuess = acc.getBestText() || currentGuess;
-        showLoading(card, message, cancelOpts);
-      };
-
-      acc.addReadings(await runOcrPasses(fast, setStatus, 0, totalPasses, card));
-      if (isCancelled(card)) return;
-      let candidates = acc.getCandidates();
-      let detectedText = acc.getBestText();
-      currentGuess = detectedText || currentGuess;
-      let match = null;
-
-      if (candidates.length) {
-        showLoading(card, 'Matching possible titles against ' + providerLabel() + '...', cancelOpts);
-        match = await searchMovieCandidates(candidates);
-        if (isCancelled(card)) return;
-      }
-
-      // Tier 2 only runs if the fast tier didn't land a confident match —
-      // covers stacked multi-line titles, inverted contrast, and other
-      // harder cases the quick modes above can miss.
-      if (!match) {
-        acc.addReadings(await runOcrPasses(thorough, setStatus, fast.length, totalPasses, card));
-        if (isCancelled(card)) return;
-        candidates = acc.getCandidates();
-        detectedText = acc.getBestText();
-        currentGuess = detectedText || currentGuess;
-
-        if (!candidates.length && !ocrSpaceApiKey) {
-          showManualInput(card, x + w + 12, y, '', 'No title text was found. Try selecting just the title area, or enter it manually:');
+        if (movie && titleSimilarity(splitYear(hint).title, movie.Title) >= 0.9) {
+          renderMovieCard(card, movie, hint);
           return;
         }
-
-        if (candidates.length) {
-          showLoading(card, 'Matching possible titles against ' + providerLabel() + '...', cancelOpts);
-          match = await searchMovieCandidates(candidates);
-          if (isCancelled(card)) return;
-        }
       }
+      showLoading(card, 'Opening the poster...', { getText: () => hint });
+      const dataUrl = await loadPosterImage(srcUrl, image);
+      if (!isCancelled(card)) await identifyPoster(card, dataUrl, hint);
+    } catch (err) {
+      if (!isCancelled(card)) showLookupError(card, err, hint);
+    }
+  }
 
-      // A user-supplied cloud key adds a genuinely independent OCR engine as
-      // a fallback, without sending any image off-device by default.
-      if (!match && ocrSpaceApiKey) {
-        showLoading(card, 'Trying the optional cloud OCR fallback...', cancelOpts);
-        const remote = await sendMessage({ action: 'ocr', imageDataUrl: croppedImage, apiKey: ocrSpaceApiKey });
+  function findImage(srcUrl, context) {
+    const matches = (img) => img.currentSrc === srcUrl || img.src === srcUrl;
+    if (context) {
+      const under = document.elementsFromPoint(context.x, context.y).find((el) => el.tagName === 'IMG' && matches(el));
+      if (under) return under;
+      if (context.target && context.target.tagName === 'IMG') return context.target;
+    }
+    return [...document.images].find(matches) || null;
+  }
+
+  // "Dune (2021) movie poster - IMDb" → "Dune (2021)". Returns '' when the
+  // description is clearly not a title.
+  function titleFromDescription(image) {
+    if (!image) return '';
+    const title = String(image.alt || image.title || '')
+      .replace(/\s+/g, ' ')
+      .replace(/\s[-|–—:]\s*(imdb|tmdb|the movie database|rotten tomatoes|netflix|prime video|jiohotstar|hotstar|wikipedia|youtube|justwatch|letterboxd)\b.*$/i, '')
+      .replace(/\b(?:(?:official|original|theatrical|movie|film|series|tv|show|hd)\s+)*(?:poster|thumbnail|cover|key art|artwork|image)\b(?:\s+(?:for|of)\b)?/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .replace(/^[\s\-–—:|,]+|[\s\-–—:|,]+$/g, '');
+    if (title.length < 2 || title.length > 80 || title.split(' ').length > 12) return '';
+    if (!/\p{L}|\d/u.test(title) || /\.(jpe?g|png|webp|gif|avif|svg)$/i.test(title)) return '';
+    if (/^(photo|picture|pic|img|logo|banner|icon|profile|user|no|untitled|loading|play|(play|watch|book|view|read|see)( (now|more|trailer|details|tickets))|trailer)$/i.test(title)) return '';
+    // "avatar" is what sites call profile photos; only a big picture is the film.
+    if (/^avatar$/i.test(title) && Math.min(image.clientWidth, image.clientHeight) < 120) return '';
+    return title;
+  }
+
+  async function loadPosterImage(srcUrl, image) {
+    if (/^data:image\//i.test(srcUrl)) return srcUrl;
+    let reason = '';
+    if (/^https?:/i.test(srcUrl)) {
+      const result = await sendMessage({ action: 'fetchImage', url: srcUrl });
+      if (result.dataUrl) return result.dataUrl;
+      reason = result.error || '';
+    }
+    // The site won't hand over the file: read it off the screen instead.
+    const rect = image ? image.getBoundingClientRect() : null;
+    if (rect) {
+      const left = Math.max(0, rect.left), top = Math.max(0, rect.top);
+      const width = Math.min(window.innerWidth, rect.right) - left;
+      const height = Math.min(window.innerHeight, rect.bottom) - top;
+      if (width >= 30 && height >= 30) {
+        const screenshot = await captureCleanScreenshot();
+        if (screenshot.dataUrl) return cropScreenshot(screenshot.dataUrl, left, top, width, height);
+        reason = screenshot.error || reason;
+      }
+    }
+    throw new LookupError((reason || 'This picture could not be opened.') + ' Draw a box around it with ' + formatComboLabel(activationCombo) + ' instead.');
+  }
+
+  // Reads the title off a picture and looks it up. Shared by the drag-a-box
+  // scan and the right-click menu.
+  async function identifyPoster(card, image, hint) {
+    let currentGuess = hint;
+    let notice = '';
+    const cancelOpts = { getText: () => currentGuess };
+    const status = (message) => { if (!isCancelled(card)) showLoading(card, message, cancelOpts); };
+    const search = { left: MAX_SCAN_REQUESTS, stopped: () => isCancelled(card) };
+    const matching = 'Matching possible titles against ' + providerLabel() + '...';
+
+    // Gemini path: a vision model reads the poster directly, so it handles
+    // stylized/curvy/3D movie-logo typography that trips up classic OCR. Tried
+    // first when configured; falls through to the offline OCR below if it
+    // errors out or can't find a match.
+    if (ocrEngine === 'gemini' && geminiApiKey) {
+      status('Reading poster with Gemini...');
+      // A tight title crop can be genuinely tiny in raw pixels, which starves a
+      // vision model of detail. Scale small crops up before sending.
+      const geminiImage = await upscaleForGemini(image);
+      if (isCancelled(card)) return;
+      const result = await sendMessage({ action: 'geminiOcr', imageDataUrl: geminiImage, apiKey: geminiApiKey, model: geminiModel });
+      if (isCancelled(card)) return;
+      notice = result.error
+        ? result.error + ' The poster was read offline instead.'
+        : (result.notice || '');
+
+      if (result.guesses && result.guesses.length) {
+        currentGuess = cleanText(result.guesses[0]);
+        // Try each ranked guess in turn: the top guess on a hard 3D font is
+        // often close-but-not-exact.
+        const candidates = mergeCandidates(...result.guesses.map((guess) => extractTitleCandidates(cleanText(guess))));
+        status(matching);
+        const match = await searchMovieCandidates(candidates, search);
         if (isCancelled(card)) return;
-        if (!remote.error) {
-          const remoteText = cleanText(remote.text || '');
-          const remoteCandidates = extractTitleCandidates(remoteText);
-          if (remoteText) detectedText = remoteText;
-          candidates = mergeCandidates(candidates, remoteCandidates);
-          match = await searchMovieCandidates(candidates);
-          if (isCancelled(card)) return;
+        if (match) {
+          renderMovieCard(card, match.movie, match.query, notice);
+          return;
         }
       }
+    }
 
-      if (!match) {
-        showManualInput(card, x + w + 12, y, candidates[0] || detectedText, 'No ' + providerLabel() + ' match was found. Try a different title:');
+    status('Preparing the poster for offline reading...');
+    const images = await createOcrImages(image);
+    if (isCancelled(card)) return;
+
+    status('Loading the offline reader...');
+    const ready = await sendMessage({ action: 'ensureOcrReady' });
+    if (isCancelled(card)) return;
+    if (ready.error) throw new LookupError(ready.refresh ? REFRESH_MESSAGE : 'The offline reader did not start (' + ready.error + ').');
+
+    // Offline OCR, split into a fast tier and a thorough fallback tier. Most
+    // posters have one clean, well-lit title line and get matched from the fast
+    // tier alone; the thorough one covers stacked multi-line titles, inverted
+    // contrast and other harder cases.
+    const { fast, thorough } = buildOcrAttempts(images);
+    const totalPasses = fast.length + thorough.length;
+    const acc = createCandidateAccumulator();
+    let candidates = [];
+    for (const [tier, offset] of [[fast, 0], [thorough, fast.length]]) {
+      acc.addReadings(await runOcrPasses(tier, (message) => {
+        currentGuess = acc.getBestText() || currentGuess;
+        status(message);
+      }, offset, totalPasses, card));
+      if (isCancelled(card)) return;
+      candidates = acc.getCandidates();
+      currentGuess = acc.getBestText() || currentGuess;
+      if (!candidates.length) continue;
+
+      status(matching);
+      const match = await searchMovieCandidates(candidates, search);
+      if (isCancelled(card)) return;
+      if (match) {
+        renderMovieCard(card, match.movie, match.query, notice);
         return;
       }
+    }
 
-      renderMovieCard(card, match.movie, match.query);
-
-    } catch (err) {
-      if (isCancelled(card)) return;
-      console.error('[CineLenz] Error:', err);
-      showManualInput(card, x + w + 12, y, '', 'Error: ' + (err.message || 'Unknown') + '. Try manually:');
+    if (candidates.length) {
+      showManualInput(card, candidates[0], 'No ' + providerLabel() + ' match was found. Try a different title:', notice);
+    } else {
+      showManualInput(card, hint, 'No title text was found. Try selecting just the title area, or type it:', notice);
     }
   }
 
   // ─── Helper: Send message to background script ─────────
   function sendMessage(msg) {
     return new Promise((resolve) => {
-      chrome.runtime.sendMessage(msg, (response) => {
-        if (chrome.runtime.lastError) {
-          resolve({ error: chrome.runtime.lastError.message });
-        } else {
-          resolve(response || {});
-        }
-      });
+      if (!extensionAlive()) { resolve({ error: REFRESH_MESSAGE, refresh: true }); return; }
+      try {
+        chrome.runtime.sendMessage(msg, (response) => {
+          if (chrome.runtime.lastError) resolve({ error: chrome.runtime.lastError.message });
+          else resolve(response || {});
+        });
+      } catch {
+        resolve({ error: REFRESH_MESSAGE, refresh: true });
+      }
     });
   }
 
@@ -678,8 +765,7 @@
       setStatus(`Reading poster text (pass ${passOffset + index + 1} of ${totalPasses})...`);
       const result = await withTimeout(sendMessage({
         action: 'ocrRecognize',
-        imageDataUrl: attempt.image,
-        psm: attempt.psm
+        imageDataUrl: attempt.image
       }), 30000, 'The OCR engine did not respond in time.');
       if (card && isCancelled(card)) break;
       if (result && result.error) {
@@ -692,7 +778,7 @@
       if (text) readings.push({ text, confidence: Number(result.confidence) || 0 });
     }
     // Every pass failed: say why, rather than pretending nothing was found.
-    if (!readings.length && lastError && !(card && isCancelled(card))) throw new Error(lastError);
+    if (!readings.length && lastError && !(card && isCancelled(card))) throw new LookupError('The poster could not be read (' + lastError + ').');
     return readings;
   }
 
@@ -736,22 +822,15 @@
   async function createOcrImages(dataUrl) {
     const image = await loadImage(dataUrl);
     const longestSide = Math.max(image.naturalWidth, image.naturalHeight);
+    if (!longestSide) throw new LookupError('This picture is empty.');
     // Small selections (a tight crop around small poster lettering) need a
     // much bigger upscale than large ones to give the OCR engine enough pixel
-    // height per character. The old flat 3x cap left tiny text still tiny
-    // after upscaling; this scales harder the smaller the crop is, then
-    // clamps the final canvas so huge selections don't balloon in memory.
+    // height per character. Full-size poster files are scaled down to the same
+    // size, so they don't balloon in memory or freeze the page.
     const targetLongestSide = 2200;
-    let scale = Math.max(1, targetLongestSide / longestSide);
-    scale = Math.min(scale, 8);
-    let width = Math.round(image.naturalWidth * scale);
-    let height = Math.round(image.naturalHeight * scale);
-    const maxCanvasSide = 3600;
-    if (Math.max(width, height) > maxCanvasSide) {
-      const shrink = maxCanvasSide / Math.max(width, height);
-      width = Math.round(width * shrink);
-      height = Math.round(height * shrink);
-    }
+    const scale = Math.min(8, targetLongestSide / longestSide);
+    const width = Math.max(1, Math.round(image.naturalWidth * scale));
+    const height = Math.max(1, Math.round(image.naturalHeight * scale));
     const original = document.createElement('canvas');
     original.width = width;
     original.height = height;
@@ -1053,15 +1132,80 @@
   }
 
   // ─── Movie Data Providers (OMDb / TMDB) ────────────────
-  // Only one provider is active at a time (dataSource). Both are normalized
-  // to the same movie shape so the rest of the UI doesn't need to care
-  // which one answered.
+  // dataSource decides which one finds the title. Both are normalized to the
+  // same movie shape so the rest of the UI doesn't need to care which one
+  // answered. The other one, when its key is set, only adds extras.
+
+  // A failure worth explaining in the card, already worded for the user.
+  class LookupError extends Error {}
+
+  const MAX_SCAN_REQUESTS = 14; // most database requests one poster scan may use
+  const CACHE_LIMIT = 200;
+  const responseCache = new Map(); // address → answer, so repeats cost nothing
+
+  // `search` is optional: { left, stopped() } caps a scan and stops it early.
+  // Returns null when the scan has no requests left or was stopped.
+  async function fetchJson(url, provider, search) {
+    if (search && search.stopped()) return null;
+    if (responseCache.has(url)) return responseCache.get(url);
+    if (search) {
+      if (search.left <= 0) return null;
+      search.left -= 1;
+    }
+    let res;
+    try {
+      res = await fetch(url, { referrerPolicy: 'no-referrer', credentials: 'omit' });
+    } catch {
+      throw new LookupError(provider + ' could not be reached. Check your internet connection and try again.');
+    }
+    let data = null;
+    try { data = await res.json(); } catch { /* handled below */ }
+    const detail = String((data && (data.Error || data.status_message)) || '');
+    if (res.status === 429 || /limit reached/i.test(detail)) {
+      throw new LookupError(provider === 'OMDb'
+        ? 'Your OMDb daily limit is used up. Try again tomorrow, or switch to TMDB in CineLenz settings.'
+        : provider + ' is getting too many requests. Wait a minute and try again.');
+    }
+    if (res.status === 401 || /api key/i.test(detail)) {
+      throw new LookupError(provider + ' did not accept your API key. Check it in CineLenz settings.'
+        + (provider === 'OMDb' ? ' If the key is new, open the activation link OMDb emailed you.' : ''));
+    }
+    if (!data || res.status >= 500) throw new LookupError(provider + ' is not responding right now. Try again in a minute.');
+    if (responseCache.size >= CACHE_LIMIT) responseCache.delete(responseCache.keys().next().value);
+    responseCache.set(url, data);
+    return data;
+  }
+
+  function omdb(params, search) {
+    return fetchJson('https://www.omdbapi.com/?' + new URLSearchParams({ ...params, apikey: apiKey }), 'OMDb', search);
+  }
+
+  function tmdb(path, params, search) {
+    return fetchJson('https://api.themoviedb.org/3' + path + '?' + new URLSearchParams({ ...params, api_key: tmdbApiKey }), 'TMDB', search);
+  }
+
+  // OMDb also lists games and single episodes, which have no place here.
+  function isOmdbTitle(m) {
+    return !!m && m.Response !== 'False' && !!m.Title && (!m.Type || m.Type === 'movie' || m.Type === 'series');
+  }
+
+  function omdbScores(m) {
+    const ratings = Array.isArray(m.Ratings) ? m.Ratings : [];
+    const from = (source) => (ratings.find((r) => r.Source === source) || {}).Value;
+    const scores = [];
+    if (from('Rotten Tomatoes')) scores.push({ label: 'Rotten Tomatoes', value: from('Rotten Tomatoes') });
+    const metacritic = from('Metacritic') || (/^\d+$/.test(m.Metascore || '') ? m.Metascore : '');
+    if (metacritic) scores.push({ label: 'Metacritic', value: metacritic.replace(/\/100$/, '') });
+    return scores;
+  }
+
   function normalizeOmdbMovie(m) {
     return {
       Title: m.Title,
       Poster: m.Poster,
       imdbRating: m.imdbRating,
       ratingSourceLabel: 'IMDb',
+      scores: omdbScores(m),
       Year: m.Year,
       Runtime: m.Runtime,
       Genre: m.Genre,
@@ -1076,6 +1220,7 @@
   }
 
   const TMDB_IMG_BASE = 'https://image.tmdb.org/t/p/w500';
+  const TMDB_EXTRAS = 'external_ids,videos,watch/providers';
 
   // Composite ids ("tv-1399" / "movie-603") let a single id value carry
   // which TMDB collection it came from, since movie and TV ids are separate
@@ -1093,10 +1238,7 @@
   }
 
   // Normalizes both TMDB movie results and TMDB TV/web-series results into
-  // the same shape the rest of the UI expects. Previously only movie shapes
-  // existed here, and only /search/movie + /movie/{id} were ever called —
-  // meaning a TV series could never be found, matched, or rendered as
-  // anything other than "movie" when using the TMDB provider.
+  // the same shape the rest of the UI expects.
   function normalizeTmdbItem(m, mediaType) {
     const isTv = mediaType === 'tv';
     const title = isTv ? (m.name || m.original_name || 'Unknown') : (m.title || m.original_title || 'Unknown');
@@ -1106,7 +1248,8 @@
       ? (isTv && endYear && endYear !== startYear ? (startYear + '–' + endYear) : startYear)
       : 'N/A';
     const genreNames = Array.isArray(m.genres) ? m.genres.map((g) => g.name) : [];
-    const hasImdbId = typeof m.imdb_id === 'string' && m.imdb_id.startsWith('tt');
+    const imdbId = String(m.imdb_id || (m.external_ids && m.external_ids.imdb_id) || '');
+    const hasImdbId = imdbId.startsWith('tt');
     let runtime = 'N/A';
     if (isTv) {
       const epRuntimes = Array.isArray(m.episode_run_time) ? m.episode_run_time : [];
@@ -1119,17 +1262,19 @@
       Poster: m.poster_path ? (TMDB_IMG_BASE + m.poster_path) : 'N/A',
       imdbRating: typeof m.vote_average === 'number' && m.vote_average > 0 ? m.vote_average.toFixed(1) : 'N/A',
       ratingSourceLabel: 'TMDB',
+      scores: [],
       Year: year,
       Runtime: runtime,
       Genre: genreNames.length ? genreNames.join(', ') : 'N/A',
       Plot: m.overview || 'No plot available.',
-      imdbID: hasImdbId ? m.imdb_id : ('tmdb-' + m.id),
+      imdbID: hasImdbId ? imdbId : ('tmdb-' + m.id),
       tmdbId: m.id,
       tmdbMediaType: isTv ? 'tv' : 'movie',
+      tmdbDetails: m,
       Type: isTv ? 'series' : 'movie',
       imdbVotes: typeof m.vote_count === 'number' ? m.vote_count.toLocaleString() : 'N/A',
       Response: 'True',
-      detailUrl: hasImdbId ? ('https://www.imdb.com/title/' + m.imdb_id + '/') : ('https://www.themoviedb.org/' + (isTv ? 'tv' : 'movie') + '/' + m.id),
+      detailUrl: hasImdbId ? ('https://www.imdb.com/title/' + imdbId + '/') : ('https://www.themoviedb.org/' + (isTv ? 'tv' : 'movie') + '/' + m.id),
       linkLabel: hasImdbId ? 'View on IMDb' : 'View on TMDB'
     };
   }
@@ -1139,11 +1284,9 @@
   }
 
   // /search/multi covers movies *and* TV/web series in one call (filtering
-  // out the "person" results it also returns), replacing the old
-  // /search/movie-only lookup that made series undetectable via TMDB.
-  async function tmdbSearchRaw(query) {
-    const res = await fetch('https://api.themoviedb.org/3/search/multi?query=' + encodeURIComponent(query) + '&api_key=' + encodeURIComponent(tmdbApiKey));
-    const data = await res.json();
+  // out the "person" results it also returns).
+  async function tmdbSearchRaw(query, search) {
+    const data = await tmdb('/search/multi', { query }, search);
     const results = (data && Array.isArray(data.results)) ? data.results : [];
     return results.filter((r) => r.media_type === 'movie' || r.media_type === 'tv');
   }
@@ -1152,81 +1295,91 @@
     return m.title || m.name || m.original_title || m.original_name || '';
   }
 
-  async function tmdbFetchById(id, mediaType = 'movie') {
-    try {
-      const res = await fetch('https://api.themoviedb.org/3/' + (mediaType === 'tv' ? 'tv' : 'movie') + '/' + id + '?api_key=' + encodeURIComponent(tmdbApiKey));
-      const data = await res.json();
-      if (!data || data.success === false || !data.id) return null;
-      return normalizeTmdbItem(data, mediaType);
-    } catch {
-      return null;
-    }
+  function tmdbResultYear(m) {
+    return String((m.media_type === 'tv' ? m.first_air_date : m.release_date) || '').slice(0, 4);
+  }
+
+  function tmdbDetails(id, mediaType, search) {
+    return tmdb('/' + (mediaType === 'tv' ? 'tv' : 'movie') + '/' + id, { append_to_response: TMDB_EXTRAS }, search);
+  }
+
+  async function tmdbFetchById(id, mediaType = 'movie', search) {
+    const data = await tmdbDetails(id, mediaType, search);
+    return data && data.success !== false && data.id ? normalizeTmdbItem(data, mediaType) : null;
+  }
+
+  async function omdbFetchById(id, search) {
+    const data = await omdb({ i: id, plot: 'short' }, search);
+    return data && data.Response === 'True' ? normalizeOmdbMovie(data) : null;
   }
 
   async function fetchMovieById(id) {
-    if (dataSource === 'tmdb') {
-      const { mediaType, id: tmdbId } = parseTmdbCompositeId(id);
-      return tmdbFetchById(tmdbId, mediaType);
-    }
     try {
-      const res = await fetch('https://www.omdbapi.com/?i=' + id + '&apikey=' + apiKey + '&plot=short');
-      const data = await res.json();
-      return data.Response === 'True' ? normalizeOmdbMovie(data) : null;
+      if (dataSource !== 'tmdb') return await omdbFetchById(id);
+      const { mediaType, id: tmdbId } = parseTmdbCompositeId(id);
+      return await tmdbFetchById(tmdbId, mediaType);
     } catch {
       return null;
     }
   }
 
-  async function searchMovieCandidates(candidates) {
-    return dataSource === 'tmdb' ? tmdbSearchCandidates(candidates) : omdbSearchCandidates(candidates);
+  // ─── Matching text read off a poster ───────────────────
+  const COMMON_WORDS = new Set(('a an the and or of in on at to by for from with is it its as this that all new now one two '
+    + 'part season series film movie only coming soon').split(' '));
+
+  // Scraps such as "THE" or "IN" turn up in almost every title, so they only
+  // count when they are the whole title ("It", "Us").
+  function isWeakQuery(query) {
+    const words = normalizeTitle(query).split(' ').filter(Boolean);
+    return words.join('').length <= 3 || words.every((word) => COMMON_WORDS.has(word));
   }
 
-  async function omdbSearchCandidates(candidates) {
-    for (const query of candidates.slice(0, 12)) {
-      const direct = await fetch('https://www.omdbapi.com/?t=' + encodeURIComponent(query) + '&apikey=' + apiKey + '&plot=short').then((res) => res.json());
-      if (direct.Response === 'True' && titleSimilarity(query, direct.Title) >= 0.58) {
+  function isGoodMatch(query, title, needed) {
+    return titleSimilarity(query, title) >= (isWeakQuery(query) ? 0.99 : needed);
+  }
+
+  async function searchMovieCandidates(candidates, search) {
+    const strong = candidates.filter((query) => !isWeakQuery(query));
+    const ordered = [...strong, ...candidates.filter(isWeakQuery)].slice(0, 6);
+    return dataSource === 'tmdb' ? tmdbSearchCandidates(ordered, search) : omdbSearchCandidates(ordered, search);
+  }
+
+  async function omdbSearchCandidates(candidates, search) {
+    for (const [index, query] of candidates.entries()) {
+      const direct = await omdb({ t: query, plot: 'short' }, search);
+      if (isOmdbTitle(direct) && isGoodMatch(query, direct.Title, 0.58)) {
         return { movie: normalizeOmdbMovie(direct), query };
       }
-
-      // OMDb's type-agnostic "t=" lookup can settle on a same-named movie
-      // and never surface a series at all; retrying with type=series
-      // explicitly catches shows the first lookup missed.
-      const directSeries = await fetch('https://www.omdbapi.com/?t=' + encodeURIComponent(query) + '&type=series&apikey=' + apiKey + '&plot=short').then((res) => res.json());
-      if (directSeries.Response === 'True' && titleSimilarity(query, directSeries.Title) >= 0.58) {
-        return { movie: normalizeOmdbMovie(directSeries), query };
-      }
-
-      const search = await fetch('https://www.omdbapi.com/?s=' + encodeURIComponent(query) + '&apikey=' + apiKey).then((res) => res.json());
-      const searchSeries = await fetch('https://www.omdbapi.com/?s=' + encodeURIComponent(query) + '&type=series&apikey=' + apiKey).then((res) => res.json());
-      const matches = [
-        ...((search.Response === 'True' && search.Search) ? search.Search : []),
-        ...((searchSeries.Response === 'True' && searchSeries.Search) ? searchSeries.Search : [])
-      ];
-      if (!matches.length) continue;
-      const closest = matches
-        .map((movie) => ({ movie, similarity: titleSimilarity(query, movie.Title) }))
-        .sort((left, right) => right.similarity - left.similarity)[0];
-      if (!closest || closest.similarity < 0.7) continue;
-      const movie = await fetch('https://www.omdbapi.com/?i=' + closest.movie.imdbID + '&apikey=' + apiKey + '&plot=short').then((res) => res.json());
-      if (movie.Response === 'True') return { movie: normalizeOmdbMovie(movie), query };
+      // The wider search costs an extra request, so only the likeliest readings get it.
+      if (index > 2 || isWeakQuery(query)) continue;
+      const wider = await omdb({ s: query }, search);
+      const closest = closestTitle(query, ((wider && wider.Search) || []).filter(isOmdbTitle), (m) => m.Title);
+      if (!closest || !isGoodMatch(query, closest.Title, 0.7)) continue;
+      const movie = await omdbFetchById(closest.imdbID, search);
+      if (movie) return { movie, query };
     }
     return null;
   }
 
-  async function tmdbSearchCandidates(candidates) {
-    for (const query of candidates.slice(0, 12)) {
-      const results = await tmdbSearchRaw(query);
-      if (!results.length) continue;
-      const closest = results
-        .map((item) => ({ item, similarity: titleSimilarity(query, tmdbResultTitle(item)) }))
-        .sort((left, right) => right.similarity - left.similarity)[0];
-      if (!closest || closest.similarity < 0.6) continue;
-      const details = await tmdbFetchById(closest.item.id, closest.item.media_type);
-      if (details) return { movie: details, query };
+  async function tmdbSearchCandidates(candidates, search) {
+    for (const query of candidates) {
+      const closest = closestTitle(query, await tmdbSearchRaw(query, search), tmdbResultTitle);
+      if (!closest || !isGoodMatch(query, tmdbResultTitle(closest), 0.6)) continue;
+      const movie = await tmdbFetchById(closest.id, closest.media_type, search);
+      if (movie) return { movie, query };
     }
     return null;
   }
 
+  // The best-matching entry; the database's own order breaks ties.
+  function closestTitle(query, list, titleOf) {
+    return list
+      .map((item) => ({ item, similarity: titleSimilarity(query, titleOf(item)) }))
+      .sort((left, right) => right.similarity - left.similarity)
+      .map(({ item }) => item)[0] || null;
+  }
+
+  // 1 = same title, 0 = nothing in common.
   function titleSimilarity(query, title) {
     const normQuery = normalizeTitle(query);
     const normTitle = normalizeTitle(title);
@@ -1234,8 +1387,7 @@
     let titleWords = new Set(normTitle.split(' ').filter((word) => word.length > 1));
     // Fall back to unfiltered words rather than a hard 0 when everything
     // was a single character (e.g. a residual letter-spaced fragment, or a
-    // genuinely one-letter title) — the compact-string check below still
-    // catches an exact match either way.
+    // genuinely one-letter title).
     if (!queryWords.size) queryWords = new Set(normQuery.split(' ').filter(Boolean));
     if (!titleWords.size) titleWords = new Set(normTitle.split(' ').filter(Boolean));
     if (!queryWords.size || !titleWords.size) return 0;
@@ -1245,8 +1397,20 @@
     const compactQuery = normQuery.replace(/ /g, '');
     const compactTitle = normTitle.replace(/ /g, '');
     if (compactQuery === compactTitle) return 1;
-    if (compactQuery.includes(compactTitle) || compactTitle.includes(compactQuery)) return Math.max(0.8, wordScore);
+    // One inside the other ("AVENGERS" / "The Avengers") counts by how much of
+    // the longer one it covers, so a short scrap can't pass for a whole title.
+    if (compactQuery.includes(compactTitle) || compactTitle.includes(compactQuery)) {
+      const covered = Math.min(compactQuery.length, compactTitle.length) / Math.max(compactQuery.length, compactTitle.length);
+      return Math.max(wordScore, 0.35 + (0.6 * covered));
+    }
     return wordScore;
+  }
+
+  // ─── Looking up a title someone typed or selected ──────
+  // "Dune (2021)" → { title: 'Dune', year: '2021' }
+  function splitYear(query) {
+    const match = /^(.+?)[\s,]*[([]?\b((?:19|20)\d{2})(?:\s*[–-]\s*(?:\d{4})?)?[)\]]?$/.exec(query.trim());
+    return match && match[1].trim() ? { title: match[1].trim(), year: match[2] } : { title: query, year: '' };
   }
 
   async function searchMovieByQuery(query) {
@@ -1254,100 +1418,232 @@
   }
 
   async function omdbSearchByQuery(query) {
-    let url = 'https://www.omdbapi.com/?t=' + encodeURIComponent(query) + '&apikey=' + apiKey + '&plot=short';
-    let res = await fetch(url);
-    let data = await res.json();
-    if (data.Response === 'True') return normalizeOmdbMovie(data);
-
-    url = 'https://www.omdbapi.com/?t=' + encodeURIComponent(query) + '&type=series&apikey=' + apiKey + '&plot=short';
-    res = await fetch(url);
-    data = await res.json();
-    if (data.Response === 'True') return normalizeOmdbMovie(data);
-
-    url = 'https://www.omdbapi.com/?s=' + encodeURIComponent(query) + '&apikey=' + apiKey;
-    res = await fetch(url);
-    data = await res.json();
-    let matches = (data.Response === 'True' && data.Search) ? data.Search : [];
-
-    url = 'https://www.omdbapi.com/?s=' + encodeURIComponent(query) + '&type=series&apikey=' + apiKey;
-    res = await fetch(url);
-    data = await res.json();
-    if (data.Response === 'True' && data.Search) matches = matches.concat(data.Search);
-
-    if (matches.length > 0) {
-      const first = matches[0];
-      url = 'https://www.omdbapi.com/?i=' + first.imdbID + '&apikey=' + apiKey + '&plot=short';
-      res = await fetch(url);
-      const full = await res.json();
-      return full.Response === 'True' ? normalizeOmdbMovie(full) : null;
+    // The full text goes first: the number may belong to the title ("Blade Runner 2049").
+    const { title, year } = splitYear(query);
+    const direct = await omdb({ t: query, plot: 'short' });
+    if (isOmdbTitle(direct)) return normalizeOmdbMovie(direct);
+    if (year) {
+      const dated = await omdb({ t: title, y: year, plot: 'short' });
+      if (isOmdbTitle(dated)) return normalizeOmdbMovie(dated);
     }
-    return null;
+    const wider = await omdb({ s: title });
+    const closest = closestTitle(title, ((wider && wider.Search) || []).filter(isOmdbTitle), (m) => m.Title);
+    return closest ? omdbFetchById(closest.imdbID) : null;
   }
 
   async function tmdbSearchByQuery(query) {
-    const results = await tmdbSearchRaw(query);
-    if (!results.length) return null;
-    return await tmdbFetchById(results[0].id, results[0].media_type);
+    let results = await tmdbSearchRaw(query);
+    const { title, year } = splitYear(query);
+    if (!results.length && year) {
+      results = await tmdbSearchRaw(title);
+      const sameYear = results.filter((m) => tmdbResultYear(m) === year);
+      if (sameYear.length) results = sameYear;
+    }
+    return results.length ? tmdbFetchById(results[0].id, results[0].media_type) : null;
   }
 
+  // ─── Same title, other years ───────────────────────────
   async function findAlternateYears(movie) {
-    return dataSource === 'tmdb' ? tmdbFindAlternates(movie) : omdbFindAlternates(movie);
-  }
-
-  async function omdbFindAlternates(movie) {
     if (!movie.Title) return [];
     try {
-      const res = await fetch('https://www.omdbapi.com/?s=' + encodeURIComponent(movie.Title) + '&apikey=' + apiKey);
-      const data = await res.json();
-      if (data.Response !== 'True' || !Array.isArray(data.Search)) return [];
       const baseKey = normalizeTitle(movie.Title);
-      const seen = new Map();
-      data.Search.forEach((m) => {
-        if (normalizeTitle(m.Title) === baseKey && !seen.has(m.imdbID)) {
-          seen.set(m.imdbID, { id: m.imdbID, Title: m.Title, Year: m.Year });
-        }
+      let entries;
+      if (dataSource === 'tmdb') {
+        entries = (await tmdbSearchRaw(movie.Title))
+          .filter((m) => m.media_type === (movie.tmdbMediaType || 'movie')) // remakes keep the same media type
+          .map((m) => ({ id: tmdbCompositeId(m.media_type, m.id), Title: tmdbResultTitle(m), Year: tmdbResultYear(m) || 'N/A' }));
+      } else {
+        const data = await omdb({ s: movie.Title });
+        entries = ((data && data.Search) || []).filter(isOmdbTitle).map((m) => ({ id: m.imdbID, Title: m.Title, Year: m.Year }));
+      }
+      const unique = new Map();
+      entries.forEach((entry) => {
+        if (normalizeTitle(entry.Title) === baseKey && !unique.has(entry.id)) unique.set(entry.id, entry);
       });
-      const list = [...seen.values()];
-      if (list.length <= 1) return [];
-      list.sort((a, b) => parseYear(a.Year) - parseYear(b.Year));
-      return list;
+      return [...unique.values()].sort((a, b) => parseYear(a.Year) - parseYear(b.Year));
     } catch {
       return [];
     }
   }
 
-  async function tmdbFindAlternates(movie) {
-    if (!movie.Title) return [];
-    try {
-      const mediaType = movie.tmdbMediaType || 'movie';
-      const results = await tmdbSearchRaw(movie.Title);
-      const baseKey = normalizeTitle(movie.Title);
+  // ─── Extras: more scores, trailer, where to watch ──────
+  const COUNTRY_NAMES = new Intl.DisplayNames(['en'], { type: 'region' });
+
+  // TMDB's record for a film found on OMDb, matched by its IMDb number so it is
+  // always the same film.
+  async function tmdbRecordFor(movie) {
+    if (movie.tmdbDetails) return movie.tmdbDetails;
+    if (!tmdbApiKey || !/^tt\d+$/.test(movie.imdbID || '')) return null;
+    const found = await tmdb('/find/' + movie.imdbID, { external_source: 'imdb_id' });
+    const film = ((found && found.movie_results) || [])[0];
+    const show = ((found && found.tv_results) || [])[0];
+    if (!film && !show) return null;
+    return tmdbDetails((film || show).id, film ? 'movie' : 'tv');
+  }
+
+  function trailerUrl(record) {
+    const videos = ((record && record.videos && record.videos.results) || [])
+      .filter((v) => v.site === 'YouTube' && /^[\w-]{6,20}$/.test(v.key || '') && (v.type === 'Trailer' || v.type === 'Teaser'))
+      .sort((a, b) => (b.type === 'Trailer') - (a.type === 'Trailer') || (!!b.official) - (!!a.official));
+    return videos.length ? 'https://www.youtube.com/watch?v=' + videos[0].key : '';
+  }
+
+  function watchOptions(record) {
+    if (watchCountry === 'off') return null;
+    const providers = record && record['watch/providers'];
+    const local = providers && providers.results && providers.results[watchCountry];
+    if (!local) return null;
+    // "Netflix Standard with Ads" and "Netflix" are one service to a viewer.
+    const names = (list) => {
       const seen = new Map();
-      results.forEach((m) => {
-        if (m.media_type !== mediaType) return; // remakes/reboots keep the same media type
-        const title = tmdbResultTitle(m);
-        const compositeId = tmdbCompositeId(m.media_type, m.id);
-        if (normalizeTitle(title) === baseKey && !seen.has(compositeId)) {
-          const dateStr = m.media_type === 'tv' ? m.first_air_date : m.release_date;
-          seen.set(compositeId, { id: compositeId, Title: title, Year: (dateStr || '').slice(0, 4) || 'N/A' });
-        }
+      (list || []).forEach((p) => {
+        const name = String(p.provider_name || '').replace(/\s+(?:(?:standard|basic|premium)\s+)?with ads$/i, '').trim();
+        if (name && !seen.has(name.toLowerCase())) seen.set(name.toLowerCase(), name);
       });
-      const list = [...seen.values()];
-      if (list.length <= 1) return [];
-      list.sort((a, b) => parseYear(a.Year) - parseYear(b.Year));
-      return list;
-    } catch {
-      return [];
+      return [...seen.values()];
+    };
+    const rows = [
+      { label: 'Stream', names: names(local.flatrate) },
+      { label: 'Free', names: names([...(local.free || []), ...(local.ads || [])]) },
+      { label: 'Rent', names: names(local.rent) },
+      { label: 'Buy', names: names(local.buy) }
+    ].filter((row) => row.names.length);
+    // Renting and buying usually list the same shops: show them once.
+    const rent = rows.find((row) => row.label === 'Rent');
+    const buy = rows.find((row) => row.label === 'Buy');
+    if (rent && buy && rent.names.join() === buy.names.join()) {
+      rent.label = 'Rent or buy';
+      rows.splice(rows.indexOf(buy), 1);
     }
+    return rows.length ? { rows, link: safeExternalUrl(local.link, ['www.themoviedb.org', 'themoviedb.org']) } : null;
+  }
+
+  async function loadExtras(card, movie, signal) {
+    try {
+      const record = await tmdbRecordFor(movie);
+      if (signal.aborted) return;
+      const trailer = trailerUrl(record);
+      if (trailer) card.querySelector('.imdb-lens-trailer').href = trailer;
+      showWatchOptions(card, watchOptions(record));
+    } catch { /* extras are a bonus: the rating is already on screen */ }
+    if (signal.aborted || dataSource !== 'tmdb' || !apiKey || !/^tt\d+$/.test(movie.imdbID || '')) return;
+    try {
+      const data = await omdb({ i: movie.imdbID, plot: 'short' });
+      if (signal.aborted || !data || data.Response !== 'True') return;
+      const imdb = data.imdbRating && data.imdbRating !== 'N/A' ? [{ label: 'IMDb', value: data.imdbRating }] : [];
+      showScores(card, [...imdb, ...omdbScores(data)]);
+    } catch { /* same */ }
+  }
+
+  function showScores(card, scores) {
+    const box = card.querySelector('.imdb-lens-scores');
+    box.replaceChildren(...scores.map(({ label, value }) => {
+      const item = document.createElement('span');
+      const number = document.createElement('strong');
+      number.textContent = value;
+      item.append(label + ' ', number);
+      return item;
+    }));
+  }
+
+  function showWatchOptions(card, options) {
+    const box = card.querySelector('.imdb-lens-watch');
+    if (!options) { box.replaceChildren(); return; }
+    const MAX_NAMES = 4;
+    let country = watchCountry;
+    try { country = COUNTRY_NAMES.of(watchCountry); } catch { /* keep the code */ }
+    box.innerHTML = '<div class="imdb-lens-watch-head">Where to watch in ' + escapeHtml(country) + '</div>'
+      + options.rows.map((row) => {
+        const extra = row.names.length - MAX_NAMES;
+        const text = escapeHtml(row.names.slice(0, MAX_NAMES).join(', ')) + (extra > 0 ? ' +' + extra : '');
+        const names = options.link
+          ? '<a href="' + escapeHtml(options.link) + '" target="_blank" rel="noopener noreferrer" title="' + escapeHtml(row.names.join(', ')) + '">' + text + '</a>'
+          : '<span>' + text + '</span>';
+        return '<div class="imdb-lens-watch-row"><span class="imdb-lens-watch-kind">' + row.label + '</span>' + names + '</div>';
+      }).join('')
+      + '<div class="imdb-lens-watch-credit">Source: JustWatch</div>';
+  }
+
+  // ─── Watchlist and recent lookups ──────────────────────
+  // Kept in this browser only (chrome.storage.local); the popup shows them.
+  const MAX_WATCHLIST = 500;
+  const MAX_RECENT = 20;
+
+  function filmKey(movie) {
+    return /^tt\d+$/.test(movie.imdbID || '') ? movie.imdbID : 'tmdb-' + tmdbCompositeId(movie.tmdbMediaType, movie.tmdbId);
+  }
+
+  function filmEntry(movie) {
+    return {
+      key: filmKey(movie),
+      title: movie.Title,
+      year: movie.Year && movie.Year !== 'N/A' ? movie.Year : '',
+      type: movie.Type === 'series' ? 'Series' : 'Movie',
+      poster: posterUrlOf(movie),
+      rating: movie.imdbRating && movie.imdbRating !== 'N/A' ? movie.imdbRating : '',
+      source: movie.ratingSourceLabel,
+      url: movie.detailUrl,
+      at: Date.now()
+    };
+  }
+
+  // One change at a time, so two quick clicks can't overwrite each other.
+  let listQueue = Promise.resolve();
+  function updateList(name, change) {
+    listQueue = listQueue.then(async () => {
+      const stored = await chrome.storage.local.get(name);
+      await chrome.storage.local.set({ [name]: change(Array.isArray(stored[name]) ? stored[name] : []) });
+    }).catch(() => {});
+    return listQueue;
+  }
+
+  function rememberLookup(movie) {
+    try { if (chrome.extension.inIncognitoContext) return; } catch { return; }
+    const entry = filmEntry(movie);
+    updateList('recent', (list) => [entry, ...list.filter((film) => film.key !== entry.key)].slice(0, MAX_RECENT));
+  }
+
+  function toggleSaved(movie) {
+    const entry = filmEntry(movie);
+    updateList('watchlist', (list) => (list.some((film) => film.key === entry.key)
+      ? list.filter((film) => film.key !== entry.key)
+      : [entry, ...list].slice(0, MAX_WATCHLIST)));
+  }
+
+  async function loadSaveButtons() {
+    try { refreshSaveButtons((await chrome.storage.local.get('watchlist')).watchlist || []); } catch { /* updated or removed */ }
+  }
+
+  function refreshSaveButtons(list) {
+    document.querySelectorAll('.' + CARD_CLASS + ' .imdb-lens-save').forEach((btn) => {
+      const saved = list.some((film) => film.key === btn.dataset.key);
+      btn.classList.toggle('is-saved', saved);
+      btn.setAttribute('aria-pressed', String(saved));
+      btn.textContent = saved ? '✓ Saved' : '+ Save';
+      btn.title = saved ? 'Remove from your Watchlist' : 'Add to your Watchlist';
+    });
   }
 
   // ─── Card UI Helpers ───────────────────────────────────
+  // Each card keeps where it was asked to be; when its content grows, it is
+  // moved just enough to stay on screen.
+  const cardState = new WeakMap(); // card → { x, y, render: AbortController }
+  const EDGE = 8;
+
+  const cardResizes = new ResizeObserver((entries) => entries.forEach(({ target }) => placeCard(target)));
+  on(window, 'resize', () => document.querySelectorAll('.' + CARD_CLASS).forEach(placeCard));
+
+  function placeCard(card) {
+    const state = cardState.get(card);
+    if (!state) return;
+    card.style.left = clamp(state.x, EDGE, Math.max(EDGE, window.innerWidth - card.offsetWidth - EDGE)) + 'px';
+    card.style.top = clamp(state.y, EDGE, Math.max(EDGE, window.innerHeight - card.offsetHeight - EDGE)) + 'px';
+  }
+
   function createCard(x, y) {
     removeExistingCards();
     const card = document.createElement('div');
     card.className = CARD_CLASS + ' ' + (darkMode ? 'dark' : 'light');
-    card.style.left = Math.min(x, window.innerWidth - 360) + 'px';
-    card.style.top = Math.min(y, window.innerHeight - 400) + 'px';
     card.innerHTML = `
       <div class="imdb-lens-drag-handle" title="Drag to move">
         <svg viewBox="0 0 24 24" fill="currentColor">
@@ -1357,71 +1653,105 @@
         </svg>
       </div>
       <div class="imdb-lens-body"></div>`;
+    cardState.set(card, { x, y, render: null });
     document.body.appendChild(card);
+    placeCard(card);
+    cardResizes.observe(card);
     return card;
   }
 
-  function getCardBody(card) {
-    return card.querySelector('.imdb-lens-body') || card;
+  // Replaces the card's content. Timers and listeners of the previous content
+  // hang on its signal, so they all end here.
+  function setCardContent(card, html) {
+    const state = cardState.get(card);
+    if (state.render) state.render.abort();
+    state.render = new AbortController();
+    const body = card.querySelector('.imdb-lens-body');
+    body.innerHTML = html;
+    body.scrollTop = 0;
+    const signal = state.render.signal;
+    const close = card.querySelector('.imdb-lens-close');
+    if (close) close.addEventListener('click', () => closeCard(card), { signal });
+    return signal;
   }
 
-  // ─── Draggable cards ───────────────────────────────────
-  // Delegated on document (not per-card) so listeners never pile up as
-  // cards get created/removed throughout a session. Only the dedicated
-  // grip handle starts a drag, so it never fights with text selection,
-  // the manual-search input, or the movie-title link.
-  let dragState = null;
+  function closeCard(card) {
+    card.dataset.cineLensCancelled = '1'; // stops a scan that is still running
+    const state = cardState.get(card);
+    if (state && state.render) state.render.abort();
+    cardResizes.unobserve(card);
+    card.remove();
+  }
 
-  document.addEventListener('mousedown', (e) => {
-    if (e.button !== 0) return;
-    const handle = e.target.closest('.imdb-lens-drag-handle');
-    if (!handle) return;
-    const card = handle.closest('.' + CARD_CLASS);
-    if (!card) return;
+  function removeExistingCards() {
+    document.querySelectorAll('.' + CARD_CLASS).forEach(closeCard);
+  }
 
-    const rect = card.getBoundingClientRect();
-    dragState = {
-      card,
-      startX: e.clientX,
-      startY: e.clientY,
-      origLeft: rect.left,
-      origTop: rect.top,
-      width: rect.width,
-      height: rect.height
-    };
-    card.classList.add('imdb-lens-dragging');
-    e.preventDefault();
-  });
-
-  document.addEventListener('mousemove', (e) => {
-    if (!dragState) return;
-    const dx = e.clientX - dragState.startX;
-    const dy = e.clientY - dragState.startY;
-    const newLeft = clamp(dragState.origLeft + dx, 4, window.innerWidth - dragState.width - 4);
-    const newTop = clamp(dragState.origTop + dy, 4, window.innerHeight - dragState.height - 4);
-    dragState.card.style.left = newLeft + 'px';
-    dragState.card.style.top = newTop + 'px';
-  });
-
-  document.addEventListener('mouseup', () => {
-    if (!dragState) return;
-    dragState.card.classList.remove('imdb-lens-dragging');
-    dragState = null;
-  });
+  function isCancelled(card) {
+    return card.dataset.cineLensCancelled === '1' || !card.isConnected;
+  }
 
   function clamp(value, min, max) {
     return Math.max(min, Math.min(value, max));
   }
 
-  function removeExistingCards() {
-    document.querySelectorAll('.' + CARD_CLASS).forEach(el => el.remove());
+  // ─── Draggable cards ───────────────────────────────────
+  // Delegated on document (not per-card) so listeners never pile up. Only the
+  // dedicated grip handle starts a drag, so it never fights with text
+  // selection, the manual-search input, or the movie-title link.
+  let dragState = null;
+
+  on(document, 'mousedown', (e) => {
+    if (e.button !== 0 || !e.target.closest) return;
+    const handle = e.target.closest('.imdb-lens-drag-handle');
+    const card = handle && handle.closest('.' + CARD_CLASS);
+    if (!card) return;
+    dragState = { card, startX: e.clientX, startY: e.clientY, left: card.offsetLeft, top: card.offsetTop };
+    card.classList.add('imdb-lens-dragging');
+    e.preventDefault();
+  });
+
+  on(document, 'mousemove', (e) => {
+    if (!dragState) return;
+    const state = cardState.get(dragState.card);
+    if (!state) return;
+    state.x = dragState.left + e.clientX - dragState.startX;
+    state.y = dragState.top + e.clientY - dragState.startY;
+    placeCard(dragState.card);
+  });
+
+  on(document, 'mouseup', () => {
+    if (!dragState) return;
+    dragState.card.classList.remove('imdb-lens-dragging');
+    dragState = null;
+  });
+
+  // ─── Card content ──────────────────────────────────────
+  const CLOSE_BUTTON = '<button class="imdb-lens-close" title="Close">×</button>';
+  const LINK_ICON = `<svg class="imdb-link-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+      <polyline points="15 3 21 3 21 9"></polyline>
+      <line x1="10" y1="14" x2="21" y2="3"></line>
+    </svg>`;
+
+  function searchBox(placeholder, value, extraClass) {
+    return `<div class="imdb-lens-manual` + extraClass + `">
+        <input type="text" id="imdb-lens-manual-input" placeholder="` + placeholder + `" value="` + escapeHtml(value) + `"
+               autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"
+               data-lpignore="true" data-1p-ignore="true" data-form-type="other" />
+        <button id="imdb-lens-manual-btn">Search</button>
+        <div class="imdb-lens-manual-status" id="imdb-lens-manual-status"></div>
+      </div>`;
+  }
+
+  function noticeLine(notice) {
+    return notice ? '<div class="imdb-lens-notice">' + escapeHtml(notice) + '</div>' : '';
   }
 
   function showLoading(card, message, cancelOpts) {
-    const cancellable = !!cancelOpts;
-    getCardBody(card).innerHTML = `
+    const signal = setCardContent(card, `
       <div class="imdb-lens-loading">
-        ` + (cancellable ? `<button class="imdb-lens-loading-stop" title="Stop and search manually">
+        ` + (cancelOpts ? `<button class="imdb-lens-loading-stop" title="Stop and search manually">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="11" cy="11" r="7"></circle>
             <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
@@ -1429,147 +1759,146 @@
         </button>` : '') + `
         <div class="imdb-lens-spinner"></div>
         <div>` + escapeHtml(message) + `</div>
-      </div>`;
+      </div>`);
 
-    if (cancellable) {
-      const stopBtn = card.querySelector('.imdb-lens-loading-stop');
-      stopBtn.addEventListener('click', () => {
+    if (cancelOpts) {
+      card.querySelector('.imdb-lens-loading-stop').addEventListener('click', () => {
         card.dataset.cineLensCancelled = '1';
-        const x = parseInt(card.style.left, 10) || 0;
-        const y = parseInt(card.style.top, 10) || 0;
-        const prefill = (cancelOpts && typeof cancelOpts === 'object' && cancelOpts.getText) ? (cancelOpts.getText() || '') : '';
-        showManualInput(card, x, y, prefill, 'Stopped — enter the title manually:');
-      });
+        showManualInput(card, cancelOpts.getText() || '', 'Stopped — enter the title manually:');
+      }, { signal });
     }
   }
 
-  function isCancelled(card) {
-    return card.dataset.cineLensCancelled === '1';
-  }
-
   function showErrorCard(x, y, message) {
-    const card = createCard(x, y);
-    getCardBody(card).innerHTML = `
-      <button class="imdb-lens-close" title="Close">×</button>
-      <div class="imdb-lens-error">` + escapeHtml(message) + `</div>`;
-    card.querySelector('.imdb-lens-close').addEventListener('click', () => card.remove());
+    setCardContent(createCard(x, y), CLOSE_BUTTON + '<div class="imdb-lens-error">' + escapeHtml(message) + '</div>');
   }
 
-  function renderMovieCard(card, movie, ocrText) {
-    const genres = (movie.Genre || 'N/A').split(',').map(g => g.trim());
-    const detailUrl = safeExternalUrl(movie.detailUrl, ['www.imdb.com', 'imdb.com', 'www.themoviedb.org', 'themoviedb.org']) || '#';
-    const posterUrl = movie.Poster !== 'N/A' ? (safeExternalUrl(movie.Poster, ['image.tmdb.org', 'm.media-amazon.com']) || '') : '';
-    const ratingSourceLabel = movie.ratingSourceLabel || (dataSource === 'tmdb' ? 'TMDB' : 'IMDb');
-    const linkLabel = movie.linkLabel || 'View on IMDb';
+  // A LookupError is already worded for the user; anything else is unexpected.
+  function errorMessage(err) {
+    if (err instanceof LookupError) return err.message;
+    if (!extensionAlive()) return REFRESH_MESSAGE;
+    console.error('[CineLenz] Error:', err);
+    return 'Something went wrong (' + ((err && err.message) || 'unknown') + '). Try typing the title:';
+  }
 
-    getCardBody(card).innerHTML = `
-      <button class="imdb-lens-close" title="Close">×</button>
-      <div class="imdb-lens-header">
-        <img class="imdb-lens-poster" src="` + escapeHtml(posterUrl) + `"
-             alt="` + escapeHtml(movie.Title) + `" onerror="this.style.display='none'" />
-        <div class="imdb-lens-meta">
-          <div class="imdb-lens-title" data-url="` + escapeHtml(detailUrl) + `">
-            ` + escapeHtml(movie.Title) + `
-            <svg class="imdb-link-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-              <polyline points="15 3 21 3 21 9"></polyline>
-              <line x1="10" y1="14" x2="21" y2="3"></line>
-            </svg>
-          </div>
-          <div class="imdb-lens-rating">
-            <span class="star">★</span> ` + (movie.imdbRating !== 'N/A' ? escapeHtml(movie.imdbRating) : '?') + ` <span class="imdb-lens-rating-source">` + escapeHtml(ratingSourceLabel) + `</span>
-          </div>
-          <div class="imdb-lens-year">` + escapeHtml(movie.Year || 'N/A') + ' · ' + escapeHtml(movie.Runtime !== 'N/A' ? (movie.Runtime || '') : '') + `</div>
-          <div class="imdb-lens-year-picker" id="imdb-lens-year-picker"></div>
-          <div class="imdb-lens-genres">
-            ` + genres.map(g => '<span class="imdb-lens-genre-tag">' + escapeHtml(g) + '</span>').join('') + `
-          </div>
-        </div>
-      </div>
-      <div class="imdb-lens-plot">` + escapeHtml(movie.Plot || 'No plot available.') + `</div>
-      ` + (ocrText ? '<div class="imdb-lens-ocr-text">Detected: "' + escapeHtml(ocrText) + '"</div>' : '') + `
-      <a class="imdb-lens-view-btn" href="` + escapeHtml(detailUrl) + `" target="_blank" rel="noopener noreferrer">
-        ` + escapeHtml(linkLabel) + `
-        <svg class="imdb-link-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-          <polyline points="15 3 21 3 21 9"></polyline>
-          <line x1="10" y1="14" x2="21" y2="3"></line>
-        </svg>
-      </a>
-      <div class="imdb-lens-footer">
-        <span>` + (movie.Type ? movie.Type.toUpperCase() : 'MOVIE') + `</span>
-        <span>` + (movie.imdbVotes !== 'N/A' ? movie.imdbVotes + ' votes' : '') + `</span>
-      </div>
-      <div class="imdb-lens-manual imdb-lens-manual-inline">
-        <input type="text" id="imdb-lens-manual-input" placeholder="Wrong movie or rating? Search by title..."
-               autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"
-               data-lpignore="true" data-1p-ignore="true" data-form-type="other" />
-        <button id="imdb-lens-manual-btn">Search</button>
-        <div class="imdb-lens-manual-status" id="imdb-lens-manual-status"></div>
-      </div>`;
+  function showLookupError(card, err, prefill) {
+    showManualInput(card, prefill, errorMessage(err));
+  }
 
-    card.querySelector('.imdb-lens-title').addEventListener('click', () => { if (detailUrl !== '#') window.open(detailUrl, '_blank', 'noopener,noreferrer'); });
-    card.querySelector('.imdb-lens-close').addEventListener('click', () => card.remove());
+  function posterUrlOf(movie) {
+    return movie.Poster && movie.Poster !== 'N/A' ? safeExternalUrl(movie.Poster, ['image.tmdb.org', 'm.media-amazon.com']) : '';
+  }
 
-    let closeTimer = setTimeout(() => card.remove(), 15000);
-    const stopAutoClose = () => clearTimeout(closeTimer);
-    const restartAutoClose = () => { closeTimer = setTimeout(() => card.remove(), 5000); };
-    card.addEventListener('mouseenter', stopAutoClose);
-    card.addEventListener('mouseleave', restartAutoClose);
-
-    const outsideClick = (e) => {
-      if (!card.contains(e.target)) {
-        card.remove();
-        document.removeEventListener('click', outsideClick);
-      }
-    };
-    setTimeout(() => document.addEventListener('click', outsideClick), 100);
-
-    wireInlineSearch(card, {
-      onFocus: stopAutoClose,
-      onBlur: restartAutoClose,
-      onSuccess: (newMovie, query) => {
-        document.removeEventListener('click', outsideClick);
-        renderMovieCard(card, newMovie, query);
-      }
+  function renderMovieCard(card, movie, ocrText, notice) {
+    const known = (value) => (value && value !== 'N/A' ? value : '');
+    const genres = known(movie.Genre) ? movie.Genre.split(',').map((g) => g.trim()) : [];
+    const detailUrl = safeExternalUrl(movie.detailUrl, ['www.imdb.com', 'imdb.com', 'www.themoviedb.org', 'themoviedb.org']);
+    const posterUrl = posterUrlOf(movie);
+    const trailerSearch = 'https://www.youtube.com/results?' + new URLSearchParams({
+      search_query: movie.Title + ' ' + (parseYear(movie.Year) || '') + ' official trailer'
     });
 
+    const signal = setCardContent(card, CLOSE_BUTTON + `
+      <div class="imdb-lens-header">
+        ` + (posterUrl ? '<img class="imdb-lens-poster" src="' + escapeHtml(posterUrl) + '" alt="' + escapeHtml(movie.Title) + '" />' : '') + `
+        <div class="imdb-lens-meta">
+          <div class="imdb-lens-title">` + escapeHtml(movie.Title) + ' ' + LINK_ICON + `</div>
+          <div class="imdb-lens-rating">
+            <span class="star">★</span> ` + escapeHtml(known(movie.imdbRating) || '?') + ` <span class="imdb-lens-rating-source">` + escapeHtml(movie.ratingSourceLabel) + `</span>
+          </div>
+          <div class="imdb-lens-scores"></div>
+          <div class="imdb-lens-year">` + escapeHtml([known(movie.Year), known(movie.Runtime)].filter(Boolean).join(' · ')) + `</div>
+          <div class="imdb-lens-year-picker"></div>
+          <div class="imdb-lens-genres">` + genres.map((g) => '<span class="imdb-lens-genre-tag">' + escapeHtml(g) + '</span>').join('') + `</div>
+        </div>
+      </div>
+      <div class="imdb-lens-plot">` + escapeHtml(known(movie.Plot) || 'No plot available.') + `</div>
+      <div class="imdb-lens-watch"></div>
+      ` + (ocrText ? '<div class="imdb-lens-ocr-text">Detected: "' + escapeHtml(ocrText) + '"</div>' : '') + noticeLine(notice) + `
+      <div class="imdb-lens-actions">
+        ` + (detailUrl ? '<a class="imdb-lens-view-btn" href="' + escapeHtml(detailUrl) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(movie.linkLabel) + ' ' + LINK_ICON + '</a>' : '') + `
+        <a class="imdb-lens-action imdb-lens-trailer" href="` + escapeHtml(trailerSearch) + `" target="_blank" rel="noopener noreferrer">▶ Trailer</a>
+        <button type="button" class="imdb-lens-action imdb-lens-save" data-key="` + escapeHtml(filmKey(movie)) + `">+ Save</button>
+      </div>
+      <div class="imdb-lens-footer">
+        <span>` + escapeHtml((movie.Type || 'movie').toUpperCase()) + `</span>
+        <span>` + (known(movie.imdbVotes) ? escapeHtml(movie.imdbVotes) + ' votes' : '') + `</span>
+      </div>
+      ` + searchBox('Wrong movie or rating? Search by title...', '', ' imdb-lens-manual-inline'));
+
+    const poster = card.querySelector('.imdb-lens-poster');
+    if (poster) poster.addEventListener('error', () => poster.remove(), { signal });
+    card.querySelector('.imdb-lens-title').addEventListener('click', () => {
+      if (detailUrl) window.open(detailUrl, '_blank', 'noopener,noreferrer');
+    }, { signal });
+    showScores(card, movie.scores || []);
+
+    card.querySelector('.imdb-lens-save').addEventListener('click', (e) => {
+      if (extensionAlive()) toggleSaved(movie);
+      else e.currentTarget.textContent = 'Refresh page first';
+    }, { signal });
+    loadSaveButtons();
+
+    setTimeout(() => {
+      if (signal.aborted) return;
+      document.addEventListener('click', (e) => { if (!e.composedPath().includes(card)) closeCard(card); }, { signal });
+    }, 100);
+    closeWhenIdle(card, signal);
+
+    wireInlineSearch(card, signal, (newMovie, query) => renderMovieCard(card, newMovie, query));
+
+    rememberLookup(movie);
+    loadExtras(card, movie, signal);
     // Franchises get remade/rebooted under the exact same title a lot
-    // (Dune 1984/2021, The Lion King 1994/2019, Aladdin 1992/2019...). This
-    // doesn't block the initial render — it fills in a year-picker only if
-    // other same-titled entries actually exist.
-    loadAlternateYears(card, movie, ocrText);
+    // (Dune 1984/2021, Aladdin 1992/2019...). This doesn't block the initial
+    // render: it fills in a year-picker only if such entries actually exist.
+    loadAlternateYears(card, movie, ocrText, signal);
   }
 
-  async function loadAlternateYears(card, movie, ocrText) {
-    const container = card.querySelector('#imdb-lens-year-picker');
-    if (!container) return;
+  // Closes a result nobody is using. One timer only, and never while the mouse
+  // is on the card or someone is typing in it.
+  function closeWhenIdle(card, signal) {
+    let timer = null;
+    let pointerInside = card.matches(':hover');
+    const typing = () => card.contains(document.activeElement) && document.activeElement.tagName === 'INPUT';
+    const wait = (ms) => {
+      clearTimeout(timer);
+      if (signal.aborted || pointerInside || typing()) return;
+      timer = setTimeout(() => closeCard(card), ms);
+    };
+    card.addEventListener('mouseenter', () => { pointerInside = true; clearTimeout(timer); }, { signal });
+    card.addEventListener('mouseleave', () => { pointerInside = false; wait(5000); }, { signal });
+    card.addEventListener('focusin', () => { if (typing()) clearTimeout(timer); }, { signal });
+    card.addEventListener('focusout', () => setTimeout(() => wait(5000), 0), { signal });
+    signal.addEventListener('abort', () => clearTimeout(timer));
+    wait(15000);
+  }
+
+  async function loadAlternateYears(card, movie, ocrText, signal) {
     const alternates = await findAlternateYears(movie);
-    // The card may have been re-rendered or removed while this was in flight.
-    if (!card.isConnected) return;
-    const freshContainer = card.querySelector('#imdb-lens-year-picker');
-    if (!freshContainer) return;
-    if (alternates.length <= 1) { freshContainer.remove(); return; }
+    if (signal.aborted || alternates.length <= 1) return;
 
     const currentId = movieProviderId(movie);
-    freshContainer.innerHTML = alternates.map((alt) => {
+    const container = card.querySelector('.imdb-lens-year-picker');
+    container.innerHTML = alternates.map((alt) => {
       const isActive = alt.id === currentId;
-      const label = escapeHtml(String(parseYear(alt.Year) || alt.Year));
       return '<button class="imdb-lens-year-pill' + (isActive ? ' active' : '') + '" data-id="' + escapeHtml(alt.id)
-        + '" title="' + escapeHtml(alt.Title) + ' (' + escapeHtml(alt.Year) + ')"' + (isActive ? ' disabled' : '') + '>' + label + '</button>';
+        + '" title="' + escapeHtml(alt.Title + ' (' + alt.Year + ')') + '"' + (isActive ? ' disabled' : '') + '>'
+        + escapeHtml(parseYear(alt.Year) || alt.Year) + '</button>';
     }).join('');
 
-    freshContainer.querySelectorAll('.imdb-lens-year-pill').forEach((btn) => {
+    const pills = container.querySelectorAll('.imdb-lens-year-pill');
+    pills.forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const pills = freshContainer.querySelectorAll('.imdb-lens-year-pill');
         pills.forEach((b) => { b.disabled = true; });
         const altMovie = await fetchMovieById(btn.dataset.id);
+        if (signal.aborted) return;
         if (altMovie) {
           renderMovieCard(card, altMovie, ocrText);
           return;
         }
         pills.forEach((b) => { b.disabled = b.classList.contains('active'); });
-      });
+      }, { signal });
     });
   }
 
@@ -1578,69 +1907,46 @@
     return match ? parseInt(match[0], 10) : 0;
   }
 
-  // Shared "search a different title" bar wiring: used both on a successful
-  // match (so a wrong movie/rating can be corrected without losing the
-  // card) and while composing the input's own search/error state.
-  function wireInlineSearch(card, { onFocus, onBlur, onSuccess } = {}) {
+  // The "search a different title" box, used under a result (so a wrong match
+  // can be corrected without losing the card) and on its own.
+  function wireInlineSearch(card, signal, onSuccess) {
     const input = card.querySelector('#imdb-lens-manual-input');
     const btn = card.querySelector('#imdb-lens-manual-btn');
     const statusEl = card.querySelector('#imdb-lens-manual-status');
-    if (!input || !btn) return;
-
-    if (onFocus) input.addEventListener('focus', onFocus);
-    if (onBlur) input.addEventListener('blur', onBlur);
 
     const setStatus = (message, type) => {
-      if (!statusEl) return;
-      statusEl.textContent = message || '';
+      statusEl.textContent = message;
       statusEl.className = 'imdb-lens-manual-status' + (type ? ' ' + type : '');
     };
 
     const doSearch = async () => {
       const query = input.value.trim();
-      if (!query) return;
+      if (!query || btn.disabled) return;
+      if (!activeApiKey()) { setStatus(missingKeyMessage(), 'error'); return; }
       btn.disabled = true;
-      setStatus('Searching IMDb...', '');
+      setStatus('Searching...', '');
       try {
         const movie = await searchMovieByQuery(query);
-        if (movie && movie.Response === 'True') {
-          if (onSuccess) {
-            onSuccess(movie, query);
-          } else {
-            setStatus('', '');
-          }
-        } else {
-          btn.disabled = false;
-          setStatus('No results for "' + query + '". Try a different title.', 'error');
-        }
-      } catch {
-        btn.disabled = false;
-        setStatus('Network error. Check your connection.', 'error');
+        if (signal.aborted) return;
+        if (movie) { onSuccess(movie, query); return; }
+        setStatus('No results for "' + query + '". Try a different title.', 'error');
+      } catch (err) {
+        if (signal.aborted) return;
+        setStatus(errorMessage(err), 'error');
       }
+      btn.disabled = false;
     };
 
-    btn.addEventListener('click', doSearch);
-    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
+    btn.addEventListener('click', doSearch, { signal });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); }, { signal });
   }
 
-  function showManualInput(card, x, y, detectedText, message) {
-    getCardBody(card).innerHTML = `
-      <button class="imdb-lens-close" title="Close">×</button>
-      <div class="imdb-lens-error">` + escapeHtml(message) + `</div>
-      <div class="imdb-lens-manual">
-        <input type="text" id="imdb-lens-manual-input" placeholder="Enter movie title..." value="` + escapeHtml(detectedText) + `"
-               autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"
-               data-lpignore="true" data-1p-ignore="true" data-form-type="other" />
-        <button id="imdb-lens-manual-btn">Search</button>
-        <div class="imdb-lens-manual-status" id="imdb-lens-manual-status"></div>
-      </div>`;
-
-    card.querySelector('.imdb-lens-close').addEventListener('click', () => card.remove());
-
-    wireInlineSearch(card, {
-      onSuccess: (movie, query) => renderMovieCard(card, movie, query)
-    });
-
+  function showManualInput(card, detectedText, message, notice) {
+    const signal = setCardContent(card, CLOSE_BUTTON
+      + '<div class="imdb-lens-error">' + escapeHtml(message) + '</div>'
+      + noticeLine(notice)
+      + searchBox('Enter movie title...', detectedText || '', ''));
+    wireInlineSearch(card, signal, (movie, query) => renderMovieCard(card, movie, query));
     card.querySelector('#imdb-lens-manual-input').focus();
   }
 
@@ -1656,19 +1962,20 @@
   }
 
   function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
+    return String(text).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
   }
 
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      removeExistingCards();
-      removeSelectBtn();
-      if (isScanMode) {
-        comboArmed = true;
-        exitScanMode();
-      }
+  on(document, 'keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    removeExistingCards(); // also stops a scan that is still running
+    removeSelectBtn();
+    if (isScanMode) {
+      comboArmed = true;
+      exitScanMode();
     }
   });
+
+  chrome.runtime.onMessage.addListener(onMessage);
+  chrome.storage.onChanged.addListener(onStorageChanged);
+  loadSettings();
 })();

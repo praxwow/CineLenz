@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "CineLenz",
-  "version": "1.0.0",
-  "description": "Identify movie posters and look up movie and TV titles with OCR and smart autocomplete.",
+  "version": "2.0.0",
+  "description": "Scan a movie poster or select a title to see ratings, save films and find where to watch them.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -11,9 +11,7 @@
   "permissions": [
     "storage",
     "contextMenus",
-    "activeTab",
     "scripting",
-    "tabs",
     "offscreen"
   ],
   "host_permissions": [
@@ -58,5 +56,6 @@
         "<all_urls>"
       ]
     }
-  ]
+  ],
+  "minimum_chrome_version": "116"
 }

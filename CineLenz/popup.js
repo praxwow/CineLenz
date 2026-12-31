@@ -11,12 +11,12 @@ document.addEventListener('DOMContentLoaded', () => {
       document.body.style.display = '';
     });
   }
-  // The settings screen swap is excluded here and handled explicitly
-  // (see setSettingsPanelOpen) — it has its own slide/fade transition,
+  // The sub-screen swap is excluded here and handled explicitly
+  // (see openScreen/closeScreen) — it has its own slide/fade transition,
   // and firing this display:none/'' hack mid-transition would reset
   // the animation and make it snap instead of sliding smoothly.
   new MutationObserver((mutations) => {
-    const relevant = mutations.some((m) => m.target.id !== 'settingsView');
+    const relevant = mutations.some((m) => !m.target.classList.contains('sub-screen'));
     if (relevant) shrinkPopupToContent();
   }).observe(document.body, { attributes: true, attributeFilter: ['hidden'], subtree: true });
 
@@ -57,13 +57,10 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // API Settings screen: all provider keys/engine config live behind the
-  // gear icon as a separate "card" that slides in over the main screen
-  // (rather than expanding inline below it), so the popup always shows
-  // exactly one screen's worth of content at a time. There's a single
-  // persistent header for both screens — the gear button itself morphs
-  // into a back arrow (same element, swapped icon) rather than showing a
-  // second duplicate header bar inside the settings screen. Values are
+  // Settings and My Films are separate "cards" that slide in over the main
+  // screen, so the popup always shows exactly one screen's worth of content at
+  // a time. There's a single persistent header for all of them: the gear
+  // button itself morphs into a back arrow (same element, swapped icon).
   // API credentials are stored locally; non-secret preferences sync across Chrome.
   const settingsToggleBtn = document.getElementById('settingsToggle');
   const popupContainer = document.getElementById('popupContainer');
@@ -79,45 +76,168 @@ document.addEventListener('DOMContentLoaded', () => {
     </svg>`;
   const BACK_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"></polyline></svg>`;
 
-  function setSettingsPanelOpen(open) {
+  function openScreen(view, title) {
     clearTimeout(settingsCloseTimer);
-    if (open) {
-      settingsView.removeAttribute('hidden');
-      // Force layout before adding the classes so the browser has a
-      // starting state to transition *from* — otherwise it just snaps.
-      void settingsView.offsetHeight;
-      // 'settings-active' takes #mainView out of document flow right
-      // away; 'settings-open' drives the actual fade/slide. Both flip
-      // together on open, so there's never a frame where both screens
-      // are in flow at once.
-      popupContainer.classList.add('settings-active');
-      popupContainer.classList.add('settings-open');
-      settingsCloseTimer = setTimeout(shrinkPopupToContent, SCREEN_TRANSITION_MS);
-    } else {
-      // Only flip 'settings-open' now (starts the fade back) — keep
-      // 'settings-active' (mainView still out of flow) until the fade
-      // finishes, so #settingsView alone still defines the popup's
-      // height for the whole closing animation instead of both screens
-      // briefly stacking in flow together (which is what caused a
-      // transient over-tall popup + scrollbar on the way back).
-      popupContainer.classList.remove('settings-open');
-      settingsCloseTimer = setTimeout(() => {
-        popupContainer.classList.remove('settings-active');
-        settingsView.setAttribute('hidden', '');
-        shrinkPopupToContent();
-      }, SCREEN_TRANSITION_MS);
-    }
-    settingsToggleBtn.innerHTML = open ? BACK_ICON : GEAR_ICON;
-    settingsToggleBtn.setAttribute('aria-label', open ? 'Back' : 'API Settings');
-    settingsToggleBtn.title = open ? 'Back' : 'API Settings';
-    settingsToggleBtn.setAttribute('aria-expanded', String(open));
-    headerTagline.textContent = open ? 'Settings' : 'Movie info at your fingertips';
-    headerTagline.classList.toggle('tagline-accent', open);
+    document.querySelectorAll('.sub-screen').forEach((screen) => { if (screen !== view) screen.setAttribute('hidden', ''); });
+    view.removeAttribute('hidden');
+    // Force layout before adding the classes so the browser has a
+    // starting state to transition *from* — otherwise it just snaps.
+    void view.offsetHeight;
+    // 'settings-active' takes #mainView out of document flow right away;
+    // 'settings-open' drives the actual fade/slide. Both flip together on
+    // open, so there's never a frame where both screens are in flow at once.
+    popupContainer.classList.add('settings-active', 'settings-open');
+    settingsCloseTimer = setTimeout(shrinkPopupToContent, SCREEN_TRANSITION_MS);
+    updateHeader(title);
+  }
+
+  function closeScreen() {
+    clearTimeout(settingsCloseTimer);
+    // Only flip 'settings-open' now (starts the fade back) — keep
+    // 'settings-active' (mainView still out of flow) until the fade finishes,
+    // so the sub-screen alone still defines the popup's height for the whole
+    // closing animation instead of both screens briefly stacking in flow.
+    popupContainer.classList.remove('settings-open');
+    settingsCloseTimer = setTimeout(() => {
+      popupContainer.classList.remove('settings-active');
+      document.querySelectorAll('.sub-screen').forEach((screen) => screen.setAttribute('hidden', ''));
+      shrinkPopupToContent();
+    }, SCREEN_TRANSITION_MS);
+    updateHeader('');
+  }
+
+  function updateHeader(title) {
+    const label = title ? 'Back' : 'API Settings';
+    settingsToggleBtn.innerHTML = title ? BACK_ICON : GEAR_ICON;
+    settingsToggleBtn.setAttribute('aria-label', label);
+    settingsToggleBtn.title = label;
+    settingsToggleBtn.setAttribute('aria-expanded', String(!!title));
+    headerTagline.textContent = title || 'Movie info at your fingertips';
+    headerTagline.classList.toggle('tagline-accent', !!title);
   }
 
   settingsToggleBtn.addEventListener('click', () => {
-    setSettingsPanelOpen(settingsView.hasAttribute('hidden'));
+    if (popupContainer.classList.contains('settings-open')) closeScreen();
+    else openScreen(settingsView, 'Settings');
   });
+
+  // ─── My Films: Watchlist and recent lookups ────────────
+  const filmsView = document.getElementById('filmsView');
+  const filmList = document.getElementById('filmList');
+  const filmActions = document.getElementById('filmActions');
+  const filmsSummary = document.getElementById('filmsSummary');
+  const filmTabs = [...document.querySelectorAll('.film-tab')];
+  const BOOKMARK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>';
+  const EMPTY_TEXT = {
+    watchlist: 'Nothing saved yet. Look up a film and press “+ Save” on its card.',
+    recent: 'No lookups yet. The last 20 films you look up will appear here.'
+  };
+  const FILM_LINK_HOSTS = ['www.imdb.com', 'www.themoviedb.org'];
+  let films = { watchlist: [], recent: [] };
+  let shownList = 'watchlist';
+
+  function safeLink(value, hosts) {
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' && hosts.includes(url.hostname) ? url.href : '';
+    } catch { return ''; }
+  }
+
+  function filmRow(film) {
+    const saved = films.watchlist.some((item) => item.key === film.key);
+    const row = document.createElement('div');
+    row.className = 'film-row';
+
+    const thumb = document.createElement('div');
+    thumb.className = 'film-thumb';
+    const poster = safeLink(film.poster, ['m.media-amazon.com', 'image.tmdb.org']);
+    if (poster) {
+      const img = document.createElement('img');
+      img.alt = '';
+      img.loading = 'lazy';
+      img.referrerPolicy = 'no-referrer';
+      img.src = poster;
+      img.addEventListener('error', () => img.remove());
+      thumb.appendChild(img);
+    }
+
+    const info = document.createElement('a');
+    info.className = 'film-info';
+    const link = safeLink(film.url, FILM_LINK_HOSTS);
+    if (link) Object.assign(info, { href: link, target: '_blank', rel: 'noopener noreferrer' });
+    const name = document.createElement('div');
+    name.className = 'film-name';
+    name.textContent = film.title;
+    const meta = document.createElement('div');
+    meta.className = 'film-meta';
+    const score = document.createElement('strong');
+    score.textContent = '★ ' + (film.rating || '?');
+    meta.append(score, ' ' + [film.source, film.year, film.type].filter(Boolean).join(' · '));
+    info.append(name, meta);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'film-btn' + (saved ? ' is-saved' : '');
+    btn.innerHTML = BOOKMARK_ICON;
+    btn.title = saved ? 'Remove from Watchlist' : 'Add to Watchlist';
+    btn.setAttribute('aria-label', btn.title + ': ' + film.title);
+    btn.addEventListener('click', () => {
+      const watchlist = saved
+        ? films.watchlist.filter((item) => item.key !== film.key)
+        : [{ ...film, at: Date.now() }, ...films.watchlist];
+      chrome.storage.local.set({ watchlist }); // onChanged below redraws the list
+    });
+
+    row.append(thumb, info, btn);
+    return row;
+  }
+
+  function renderFilms() {
+    const count = films.watchlist.length;
+    filmsSummary.textContent = count
+      ? count + (count === 1 ? ' film' : ' films') + ' in your Watchlist.'
+      : 'Your Watchlist and recent lookups.';
+    filmTabs.forEach((tab) => {
+      tab.setAttribute('aria-selected', String(tab.dataset.list === shownList));
+      if (tab.dataset.list === 'watchlist') tab.textContent = count ? 'Watchlist (' + count + ')' : 'Watchlist';
+    });
+    const list = films[shownList];
+    if (list.length) {
+      const scrollTop = filmList.scrollTop;
+      filmList.replaceChildren(...list.map(filmRow));
+      filmList.scrollTop = scrollTop;
+    } else {
+      const empty = document.createElement('p');
+      empty.className = 'film-empty';
+      empty.textContent = EMPTY_TEXT[shownList];
+      filmList.replaceChildren(empty);
+    }
+    filmActions.hidden = shownList !== 'recent' || !list.length;
+  }
+
+  function loadFilms() {
+    chrome.storage.local.get(['watchlist', 'recent'], (res) => {
+      films = {
+        watchlist: Array.isArray(res.watchlist) ? res.watchlist : [],
+        recent: Array.isArray(res.recent) ? res.recent : []
+      };
+      renderFilms();
+      if (!filmsView.hasAttribute('hidden')) shrinkPopupToContent();
+    });
+  }
+
+  document.getElementById('openFilms').addEventListener('click', () => openScreen(filmsView, 'My Films'));
+  document.getElementById('clearRecent').addEventListener('click', () => chrome.storage.local.set({ recent: [] }));
+  filmTabs.forEach((tab) => tab.addEventListener('click', () => {
+    shownList = tab.dataset.list;
+    filmList.scrollTop = 0;
+    renderFilms();
+    shrinkPopupToContent();
+  }));
+  chrome.storage.onChanged.addListener((changes) => {
+    if ('watchlist' in changes || 'recent' in changes) loadFilms();
+  });
+  loadFilms();
 
   // Keys default to type="password" (dots, not plain text) so a glance at
   // someone's screen or a screen-share doesn't leak them. Each field gets
@@ -136,8 +256,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const tmdbApiKeyInput = document.getElementById('tmdbApiKey');
   const sourceOmdbRadio = document.getElementById('sourceOmdb');
   const sourceTmdbRadio = document.getElementById('sourceTmdb');
-  const omdbKeyGroup = document.getElementById('omdbKeyGroup');
-  const tmdbKeyGroup = document.getElementById('tmdbKeyGroup');
+  const omdbExtra = document.getElementById('omdbExtra');
+  const tmdbExtra = document.getElementById('tmdbExtra');
+  const watchCountrySelect = document.getElementById('watchCountry');
+  const watchNote = document.getElementById('watchNote');
   const saveBtn = document.getElementById('saveKey');
   const statusDiv = document.getElementById('keyStatus');
   const darkModeToggle = document.getElementById('darkMode');
@@ -196,31 +318,58 @@ document.addEventListener('DOMContentLoaded', () => {
         modelListStatus.textContent = 'No usable models found for this key.';
         return;
       }
-      populateModelSelect(response.models, savedGeminiModel);
-      modelListStatus.textContent = response.models.length + ' models loaded from your account.';
+      const wanted = geminiModelSelect.value || savedGeminiModel;
+      populateModelSelect(response.models, wanted);
+      modelListStatus.textContent = wanted && !response.models.includes(wanted)
+        ? wanted + ' is no longer available to you. Press Save OCR Settings to use ' + geminiModelSelect.value + '.'
+        : response.models.length + ' models loaded from your account.';
     });
   }
 
   function applyProviderVisibility() {
     const isTmdb = sourceTmdbRadio.checked;
-    omdbKeyGroup.classList.toggle('is-inactive', isTmdb);
-    tmdbKeyGroup.classList.toggle('is-inactive', !isTmdb);
+    // The key of the database that isn't selected is optional: say what it adds.
+    omdbExtra.hidden = !isTmdb;
+    tmdbExtra.hidden = isTmdb;
+    updateWatchNote();
   }
+
+  function updateWatchNote() {
+    watchNote.textContent = watchCountrySelect.value !== 'off' && !tmdbApiKeyInput.value.trim()
+      ? 'Needs a free TMDB key, even if you use OMDb for ratings.'
+      : '';
+  }
+
+  // Countries JustWatch covers through TMDB, India first.
+  const WATCH_COUNTRIES = ['AE', 'AR', 'AT', 'AU', 'BD', 'BE', 'BR', 'CA', 'CH', 'CL', 'CO', 'CZ', 'DE', 'DK', 'EG', 'ES', 'FI',
+    'FR', 'GB', 'GR', 'HK', 'HU', 'ID', 'IE', 'IL', 'IT', 'JP', 'KE', 'KR', 'MX', 'MY', 'NG', 'NL', 'NO', 'NZ', 'PH', 'PK', 'PL',
+    'PT', 'QA', 'RO', 'SA', 'SE', 'SG', 'TH', 'TR', 'TW', 'US', 'ZA'];
+  const regionNames = new Intl.DisplayNames(['en'], { type: 'region' });
+  const countryOptions = WATCH_COUNTRIES
+    .map((code) => ({ code, name: regionNames.of(code) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  [{ code: 'IN', name: 'India' }, ...countryOptions, { code: 'off', name: 'Don’t show it' }].forEach(({ code, name }) => {
+    watchCountrySelect.appendChild(new Option(name, code));
+  });
+  watchCountrySelect.addEventListener('change', updateWatchNote);
+  tmdbApiKeyInput.addEventListener('input', updateWatchNote);
 
   function applyOcrVisibility() {
     geminiKeyGroup.classList.toggle('is-inactive', !ocrGeminiRadio.checked);
   }
 
   readCineLenzSettings(
-    ['omdbApiKey', 'tmdbApiKey', 'dataSource', 'darkMode', 'stickyMode', 'textSelectEnabled', 'ocrEngine', 'geminiApiKey', 'geminiModel'],
+    ['omdbApiKey', 'tmdbApiKey', 'dataSource', 'watchCountry', 'darkMode', 'stickyMode', 'textSelectEnabled', 'ocrEngine', 'geminiApiKey', 'geminiModel'],
     (result) => {
       if (result.omdbApiKey) apiKeyInput.value = result.omdbApiKey;
       if (result.tmdbApiKey) tmdbApiKeyInput.value = result.tmdbApiKey;
       const isTmdb = result.dataSource === 'tmdb';
       sourceOmdbRadio.checked = !isTmdb;
       sourceTmdbRadio.checked = isTmdb;
+      watchCountrySelect.value = result.watchCountry || 'IN';
+      if (!watchCountrySelect.value) watchCountrySelect.value = 'IN';
       applyProviderVisibility();
-      if (result.darkMode !== undefined) darkModeToggle.checked = result.darkMode;
+      darkModeToggle.checked = result.darkMode !== false;
       stickyModeToggle.checked = !!result.stickyMode;
       textSelectToggle.checked = result.textSelectEnabled !== false;
 
@@ -274,11 +423,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     chrome.storage.local.set({ geminiApiKey }, () => {
       chrome.storage.sync.set({ ocrEngine, geminiModel }, () => {
-      savedGeminiModel = geminiModel;
-      ocrStatusDiv.textContent = 'OCR settings saved!';
-      ocrStatusDiv.className = 'status success';
-      setTimeout(() => { ocrStatusDiv.textContent = ''; ocrStatusDiv.className = 'status'; }, 3000);
-      notifyAllTabs({ action: 'settingsUpdated' });
+        savedGeminiModel = geminiModel;
+        ocrStatusDiv.textContent = 'OCR settings saved!';
+        ocrStatusDiv.className = 'status success';
+        setTimeout(() => { ocrStatusDiv.textContent = ''; ocrStatusDiv.className = 'status'; }, 3000);
       });
     });
   });
@@ -295,30 +443,46 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     chrome.storage.local.set({ omdbApiKey: omdbKey, tmdbApiKey: tmdbKey }, () => {
-      chrome.storage.sync.set({ dataSource }, () => {
-        showStatus('Settings saved!', 'success');
-        notifyAllTabs({ action: 'settingsUpdated' });
+      chrome.storage.sync.set({ dataSource, watchCountry: watchCountrySelect.value }, async () => {
+        showStatus('Saved. Checking your keys...', 'success', true);
+        const problems = (await Promise.all([checkOmdbKey(omdbKey), checkTmdbKey(tmdbKey)])).filter(Boolean);
+        if (problems.length) showStatus('Saved, but ' + problems.join(' '), 'error', true);
+        else showStatus(omdbKey && tmdbKey ? 'Saved. Both keys work.' : 'Saved. Your key works.', 'success');
       });
     });
   });
 
-  darkModeToggle.addEventListener('change', () => {
-    chrome.storage.sync.set({ darkMode: darkModeToggle.checked }, () => {
-      notifyAllTabs({ action: 'darkModeChanged', value: darkModeToggle.checked });
-    });
-  });
+  // Tries a key once when it is saved, so a typing mistake shows up here and
+  // not later as a failed lookup. Returns '' when all is well.
+  async function askDatabase(url) {
+    const res = await fetch(url, { credentials: 'omit' });
+    return { status: res.status, data: await res.json().catch(() => ({})) };
+  }
 
-  stickyModeToggle.addEventListener('change', () => {
-    chrome.storage.sync.set({ stickyMode: stickyModeToggle.checked }, () => {
-      notifyAllTabs({ action: 'stickyModeChanged', value: stickyModeToggle.checked });
-    });
-  });
+  async function checkOmdbKey(key) {
+    if (!key) return '';
+    try {
+      const { status, data } = await askDatabase('https://www.omdbapi.com/?i=tt0111161&apikey=' + encodeURIComponent(key));
+      if (/limit/i.test(data.Error || '')) return 'your OMDb daily limit is used up for today.';
+      if (status === 401 || /api key/i.test(data.Error || '')) {
+        return 'OMDb did not accept that key. If it is new, open the activation link OMDb emailed you.';
+      }
+      return '';
+    } catch { return 'OMDb could not be reached to check the key.'; }
+  }
 
-  textSelectToggle.addEventListener('change', () => {
-    chrome.storage.sync.set({ textSelectEnabled: textSelectToggle.checked }, () => {
-      notifyAllTabs({ action: 'textSelectModeChanged', value: textSelectToggle.checked });
-    });
-  });
+  async function checkTmdbKey(key) {
+    if (!key) return '';
+    try {
+      const { status } = await askDatabase('https://api.themoviedb.org/3/configuration?api_key=' + encodeURIComponent(key));
+      return status === 401 ? 'TMDB did not accept that key. Copy the short “API Key”, not the long “Read Access Token”.' : '';
+    } catch { return 'TMDB could not be reached to check the key.'; }
+  }
+
+  // Open tabs pick these up from storage by themselves.
+  darkModeToggle.addEventListener('change', () => chrome.storage.sync.set({ darkMode: darkModeToggle.checked }));
+  stickyModeToggle.addEventListener('change', () => chrome.storage.sync.set({ stickyMode: stickyModeToggle.checked }));
+  textSelectToggle.addEventListener('change', () => chrome.storage.sync.set({ textSelectEnabled: textSelectToggle.checked }));
 
   // ─── Activation Combo (customizable, Mac-aware) ────────
   // Mac keyboards route some Ctrl+Alt combos through OS-level input-source
@@ -412,43 +576,53 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function stopRecording() {
     comboRecorder.classList.remove('recording');
-    document.removeEventListener('keydown', handleRecorderKeydown, true);
   }
 
-  function handleRecorderKeydown(e) {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      resetRecorderUI();
-      stopRecording();
-      return;
-    }
+  // The letter or digit on the key, by its position when the keyboard types
+  // something else there (a Hindi layout, Option on a Mac, Shift+1 giving "!").
+  // content.js works it out the same way.
+  function eventKey(e) {
+    const key = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+    if (/^[a-z0-9]$/.test(key)) return key;
+    const physical = /^(?:Key([A-Z])|(?:Digit|Numpad)([0-9]))$/.exec(e.code || '');
+    return physical ? (physical[1] || physical[2]).toLowerCase() : key;
+  }
+
+  // Listens on the recorder itself, so keys typed anywhere else in the popup
+  // (an API key, for example) are never swallowed.
+  comboRecorder.addEventListener('keydown', (e) => {
+    if (!comboRecorder.classList.contains('recording')) return;
     e.preventDefault();
     e.stopPropagation();
+    if (e.key === 'Escape') {
+      resetRecorderUI();
+      return;
+    }
     // Wait for a real (non-modifier) key before treating this as a
     // complete combo — a bare Ctrl press alone isn't a usable shortcut.
-    if (['Control', 'Alt', 'Shift', 'Meta', 'OS'].includes(e.key)) return;
+    if (['Control', 'Alt', 'AltGraph', 'Shift', 'Meta', 'OS'].includes(e.key)) return;
 
-    const candidate = {
-      ctrl: e.ctrlKey,
-      alt: e.altKey,
-      shift: e.shiftKey,
-      meta: e.metaKey,
-      key: e.key.toLowerCase()
-    };
-
+    const candidate = { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey, key: eventKey(e) };
     if (!candidate.ctrl && !candidate.alt && !candidate.shift && !candidate.meta) {
       setComboStatus('Include at least one modifier key (Ctrl/Alt/Shift/Cmd).', 'error');
+      return;
+    }
+    if (!/^[a-z0-9]$/.test(candidate.key)) {
+      setComboStatus('Use a letter or a number with it.', 'error');
       return;
     }
 
     recordedCombo = candidate;
     comboRecorder.textContent = formatComboLabel(candidate);
-    comboRecorder.classList.remove('recording');
     comboRecorder.classList.add('has-combo');
     saveComboBtn.disabled = false;
     setComboStatus('', '');
     stopRecording();
-  }
+  });
+
+  comboRecorder.addEventListener('blur', () => {
+    if (comboRecorder.classList.contains('recording')) resetRecorderUI();
+  });
 
   comboRecorder.addEventListener('click', () => {
     recordedCombo = null;
@@ -457,7 +631,7 @@ document.addEventListener('DOMContentLoaded', () => {
     comboRecorder.classList.add('recording');
     comboRecorder.classList.remove('has-combo');
     setComboStatus('', '');
-    document.addEventListener('keydown', handleRecorderKeydown, true);
+    comboRecorder.focus();
   });
 
   saveComboBtn.addEventListener('click', () => {
@@ -465,7 +639,6 @@ document.addEventListener('DOMContentLoaded', () => {
     chrome.storage.sync.set({ activationCombo: recordedCombo }, () => {
       currentCombo = recordedCombo;
       renderCombo(currentCombo);
-      notifyAllTabs({ action: 'activationComboChanged', value: currentCombo });
       resetRecorderUI();
       setComboStatus('Shortcut saved!', 'success');
     });
@@ -476,21 +649,16 @@ document.addEventListener('DOMContentLoaded', () => {
     chrome.storage.sync.set({ activationCombo: def }, () => {
       currentCombo = def;
       renderCombo(currentCombo);
-      notifyAllTabs({ action: 'activationComboChanged', value: currentCombo });
       resetRecorderUI();
       setComboStatus('Reset to default.', 'success');
     });
   });
 
-  function notifyAllTabs(msg) {
-    chrome.tabs.query({}, (tabs) => {
-      tabs.forEach(tab => chrome.tabs.sendMessage(tab.id, msg).catch(() => {}));
-    });
-  }
-
-  function showStatus(msg, type) {
+  let statusTimer = null;
+  function showStatus(msg, type, keep) {
+    clearTimeout(statusTimer);
     statusDiv.textContent = msg;
     statusDiv.className = `status ${type}`;
-    setTimeout(() => { statusDiv.textContent = ''; statusDiv.className = 'status'; }, 3000);
+    if (!keep) statusTimer = setTimeout(() => { statusDiv.textContent = ''; statusDiv.className = 'status'; }, 4000);
   }
 });

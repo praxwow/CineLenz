@@ -56,9 +56,12 @@
     } catch { /* extension context invalidated (e.g. reloaded) */ }
   }
   loadSettings();
+  const WATCHED_KEYS = ['omdbApiKey', 'tmdbApiKey', 'dataSource'];
   try {
-    chrome.storage.onChanged.addListener((_changes, area) => {
-      if (area === 'sync' || area === 'local') loadSettings();
+    chrome.storage.onChanged.addListener((changes) => {
+      if (!WATCHED_KEYS.some((key) => key in changes)) return;
+      cache.clear(); // a "check your key" answer must not outlive the old key
+      loadSettings();
     });
   } catch { /* see above */ }
 
@@ -74,7 +77,7 @@
     if (!omdbKey) return { items: [] };
     const res = await fetch(
       'https://www.omdbapi.com/?s=' + encodeURIComponent(query) + '&apikey=' + encodeURIComponent(omdbKey),
-      { signal }
+      { signal, referrerPolicy: 'no-referrer', credentials: 'omit' }
     );
     const data = await res.json();
     if (data.Response !== 'True' || !Array.isArray(data.Search)) {
@@ -104,7 +107,7 @@
     if (!tmdbKey) return { items: [] };
     const res = await fetch(
       'https://api.themoviedb.org/3/search/multi?query=' + encodeURIComponent(query) + '&api_key=' + encodeURIComponent(tmdbKey),
-      { signal }
+      { signal, referrerPolicy: 'no-referrer', credentials: 'omit' }
     );
     const data = await res.json();
     if (data && data.success === false) return { items: [], note: 'Check your TMDB API key.' };
@@ -406,17 +409,27 @@
     scan(card);
   }
 
+  let bodyObserver = null;
+
+  // content.js announces itself when a fresh copy is injected into a tab that
+  // still runs this one (after an update). Step aside, or both would add a list.
+  document.addEventListener('cinelenz:takeover', () => {
+    if (bodyObserver) bodyObserver.disconnect();
+    window.__cineLenzSuggestLoaded = false;
+  }, { once: true });
+
   function start() {
     if (!document.body) return;
     // Cards are appended directly to <body>, so a shallow observer is enough
     // and stays cheap on busy pages.
-    new MutationObserver((mutations) => {
+    bodyObserver = new MutationObserver((mutations) => {
       for (const m of mutations) {
         m.addedNodes.forEach((node) => {
           if (node.nodeType === 1 && node.classList.contains(CARD_CLASS)) wireCard(node);
         });
       }
-    }).observe(document.body, { childList: true });
+    });
+    bodyObserver.observe(document.body, { childList: true });
     document.querySelectorAll('.' + CARD_CLASS).forEach(wireCard);
   }
 
